@@ -40,7 +40,7 @@ OUT_DB = REPO_ROOT / "Resources" / "nutrition_reference.sqlite"
 
 # Strict non-vegetarian keyword patterns (word-boundary matched, avoiding plant-based false positives)
 PLANT_EXEMPT_PATTERN = re.compile(
-    r"\b(plant[- ]?based|planted\.|vegan|vegetarian|veggie|mock|meatless|meat[- ]?free|"
+    r"\b(planted\.[a-z]+|(?:plant[- ]?based|vegan|vegetarian|veggie|mock|meatless|meat[- ]?free)\s+[a-z]+|"
     r"quorn|soy|soya|tofu|seitan|jackfruit|eggplant|chickpea|chickpeas|pea protein|"
     r"nutmeg|butter|buttermilk|peanut butter|almond butter|coconut meat|sweetmeat|"
     r"pumpkin|beefsteak tomato)\b",

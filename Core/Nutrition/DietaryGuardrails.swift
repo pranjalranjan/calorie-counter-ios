@@ -6,7 +6,7 @@ import Foundation
 /// on plant proteins such as pea protein, planted.chicken, tofu, soya chunks, or eggplant.
 public enum DietaryGuardrails {
     private static let plantExemptRegex = try! NSRegularExpression(
-        pattern: #"\b(plant[- ]?based|planted\.|vegan|vegetarian|veggie|mock|meatless|meat[- ]?free|quorn|soy|soya|tofu|seitan|jackfruit|eggplant|chickpea|chickpeas|pea protein|nutmeg|butter|buttermilk|peanut butter|almond butter|coconut meat|sweetmeat|pumpkin|beefsteak tomato)\b"#,
+        pattern: #"\b(planted\.[a-z]+|(?:plant[- ]?based|vegan|vegetarian|veggie|mock|meatless|meat[- ]?free)\s+[a-z]+|quorn|soy|soya|tofu|seitan|jackfruit|eggplant|chickpea|chickpeas|pea protein|nutmeg|butter|buttermilk|peanut butter|almond butter|coconut meat|sweetmeat|pumpkin|beefsteak tomato)\b"#,
         options: [.caseInsensitive]
     )
 
