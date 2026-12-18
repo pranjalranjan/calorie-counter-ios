@@ -8,7 +8,7 @@
 // instead of Xcode's "Signing & Capabilities" tab:
 
 // DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
-// PRODUCT_BUNDLE_IDENTIFIER = com.yourname.caloriecounter
+// APP_BUNDLE_IDENTIFIER = com.yourname.caloriecounter
 
 // Optional: uncomment only when signing with a paid Apple Developer Program membership
 // SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) HEALTHKIT_ENABLED

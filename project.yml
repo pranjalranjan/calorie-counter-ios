@@ -26,6 +26,8 @@ targets:
       - sdk: libsqlite3.tbd
     settings:
       base:
+        PRODUCT_NAME: CalorieCounter
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_IDENTIFIER)
         INFOPLIST_FILE: Config/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -56,6 +58,8 @@ targets:
       - target: CalorieCounter
     settings:
       base:
+        PRODUCT_NAME: CalorieCounterTests
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_IDENTIFIER).tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/CalorieCounter.app/CalorieCounter
         BUNDLE_LOADER: $(TEST_HOST)
