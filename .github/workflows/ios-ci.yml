@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -13,6 +17,7 @@ jobs:
   nutrition-db-tests:
     name: Reference Nutrition DB Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -23,6 +28,7 @@ jobs:
   ios-build-and-test:
     name: XcodeGen + iOS Simulator Build & XCTest
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -33,7 +39,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Select available iPhone simulator
+      - name: Select and boot single iPhone simulator
         id: sim
         run: |
           SIM_ID=$(python3 - <<'EOF'
@@ -57,11 +63,24 @@ jobs:
           fi
           echo "Using simulator UDID: $SIM_ID"
           echo "udid=$SIM_ID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$SIM_ID" || true
 
-      - name: Build & run unit tests
+      - name: Build app and unit tests (xcodebuild build-for-testing)
         run: |
-          xcodebuild test \
+          xcodebuild build-for-testing \
             -project CalorieCounter.xcodeproj \
             -scheme CalorieCounter \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run unit tests (single simulator, no cloning)
+        run: |
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+          xcodebuild test-without-building \
+            -project CalorieCounter.xcodeproj \
+            -scheme CalorieCounter \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath DerivedData \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
