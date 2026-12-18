@@ -1,0 +1,14 @@
+# Normalize line endings across platforms
+* text=auto eol=lf
+
+# Shell scripts and git hooks must keep LF line endings
+*.sh text eol=lf
+.githooks/* text eol=lf
+
+# Binary assets and bundled reference databases
+*.sqlite binary
+*.db binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
