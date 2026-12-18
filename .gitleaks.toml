@@ -1,0 +1,37 @@
+title = "Calorie Counter iOS — Gitleaks Secret Detection Config"
+
+[extend]
+# Extend Gitleaks' built-in ruleset (covers Google API keys, AWS, GitHub, private keys, etc.)
+useDefault = true
+
+[[rules]]
+id = "google-gemini-api-key"
+description = "Google / Gemini API key (AIza...)"
+regex = '''AIza[0-9A-Za-z\-_]{35}'''
+tags = ["key", "google", "gemini"]
+
+[[rules]]
+id = "explicit-gemini-or-usda-key-assignment"
+description = "Hardcoded GEMINI_API_KEY or USDA_API_KEY assignment"
+regex = '''(?i)(GEMINI_API_KEY|USDA_API_KEY|GOOGLE_API_KEY)\s*[:=]\s*["']?[A-Za-z0-9_\-]{16,}["']?'''
+tags = ["key", "gemini", "usda"]
+
+[[rules]]
+id = "apple-development-team-id"
+description = "Hardcoded 10-character Apple Development Team ID in tracked config"
+regex = '''DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b'''
+tags = ["apple", "pii"]
+
+[allowlist]
+description = "Allow safe placeholder examples and rule definitions"
+regexes = [
+    '''YOUR_[A-Z0-9_]+''',
+    '''REPLACE_WITH_[A-Z0-9_]+''',
+    '''EXAMPLE_[A-Z0-9_]+''',
+    '''<your-[a-z0-9-]+>'''
+]
+paths = [
+    '''^\.gitleaks\.toml$''',
+    '''^\.githooks/pre-commit$''',
+    '''^Config/Local\.xcconfig\.example$'''
+]

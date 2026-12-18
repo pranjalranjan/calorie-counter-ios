@@ -1,0 +1,90 @@
+# ==============================================================================
+# Secrets, Keys, Credentials & Local Config (NEVER commit to public repo)
+# ==============================================================================
+.env
+.env.*
+!.env.example
+
+# Local Xcode signing / override configs (only *.xcconfig.example is tracked)
+*.xcconfig
+!Config/*.xcconfig.example
+
+# Explicit secret filenames
+**/Secrets.swift
+**/LocalSecrets.swift
+**/APIKeys.swift
+**/Secrets.plist
+**/GoogleService-Info.plist
+**/*credentials*.json
+**/*service-account*.json
+**/*.secret
+**/*.key
+**/*.pem
+**/*.p12
+**/*.cer
+**/*.crt
+**/*.mobileprovision
+**/*.keystore
+
+# ==============================================================================
+# Personal User Data & Private Location / Meal Logs
+# ==============================================================================
+user_data/
+meal_photos/
+personal_places.json
+*.user.sqlite
+*.user.sqlite-wal
+*.user.sqlite-shm
+*.heic
+*.heif
+
+# ==============================================================================
+# Xcode / Swift / iOS Build Artifacts
+# ==============================================================================
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+*.moved-aside
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+timeline.xctimeline
+playground.xcworkspace
+Package.resolved.bak
+
+# ==============================================================================
+# Python / Data Ingestion Scripts (INDB & Swiss FSVO preprocessing)
+# ==============================================================================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/raw/
+*.xlsx
+*.xls
+
+# ==============================================================================
+# OS & Editor Files
+# ==============================================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
