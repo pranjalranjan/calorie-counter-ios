@@ -5,8 +5,9 @@
 .env.*
 !.env.example
 
-# Local Xcode signing / override configs (only *.xcconfig.example is tracked)
+# Local Xcode signing / override configs (only Base.xcconfig and *.xcconfig.example are tracked)
 *.xcconfig
+!Config/Base.xcconfig
 !Config/*.xcconfig.example
 
 # Explicit secret filenames
@@ -41,6 +42,7 @@ personal_places.json
 # ==============================================================================
 # Xcode / Swift / iOS Build Artifacts
 # ==============================================================================
+CalorieCounter.xcodeproj/
 DerivedData/
 build/
 .build/

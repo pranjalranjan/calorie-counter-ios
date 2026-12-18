@@ -1,0 +1,14 @@
+// Tracked safe defaults for CalorieCounter.
+// Personal Apple Team ID and custom bundle ID belong ONLY in gitignored Config/Local.xcconfig.
+// API keys NEVER belong in xcconfig files — enter them in the iOS app (stored in Keychain).
+
+PRODUCT_NAME = CalorieCounter
+PRODUCT_BUNDLE_IDENTIFIER = com.personal.caloriecounter
+CODE_SIGN_STYLE = Automatic
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 5.0
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+// Optional local signing overrides (silently skipped if Config/Local.xcconfig does not exist)
+#include? "Local.xcconfig"

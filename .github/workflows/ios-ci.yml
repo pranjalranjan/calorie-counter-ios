@@ -1,0 +1,67 @@
+name: iOS Build & Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nutrition-db-tests:
+    name: Reference Nutrition DB Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify bundled nutrition_reference.sqlite
+        run: python3 scripts/test_nutrition_db.py
+
+  ios-build-and-test:
+    name: XcodeGen + iOS Simulator Build & XCTest
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Select available iPhone simulator
+        id: sim
+        run: |
+          SIM_ID=$(python3 - <<'EOF'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          print(candidates[0][2] if candidates else "")
+          EOF
+          )
+          if [ -z "$SIM_ID" ]; then
+            echo "No available iPhone simulator found!"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using simulator UDID: $SIM_ID"
+          echo "udid=$SIM_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Build & run unit tests
+        run: |
+          xcodebuild test \
+            -project CalorieCounter.xcodeproj \
+            -scheme CalorieCounter \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGNING_ALLOWED=NO

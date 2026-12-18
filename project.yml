@@ -1,0 +1,74 @@
+name: CalorieCounter
+options:
+  bundleIdPrefix: com.personal
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+
+targets:
+  CalorieCounter:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+      - path: Core
+      - path: Features
+      - path: Resources/Assets.xcassets
+      - path: Resources/nutrition_reference.sqlite
+        buildPhase: resources
+    dependencies:
+      - sdk: libsqlite3.tbd
+    settings:
+      base:
+        INFOPLIST_FILE: Config/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: Calorie Counter
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSCameraUsageDescription: Capture food photos to analyze calories, macros, and micronutrients.
+        NSPhotoLibraryUsageDescription: Select food photos from your library and read photo location metadata to detect home, office, or restaurant context.
+        NSLocationWhenInUseUsageDescription: Automatically detect whether you are at home, your office cafeteria, or a restaurant, and choose regional nutrition data.
+        NSMotionUsageDescription: Read daily step count and walking distance from your iPhone motion coprocessor to estimate active energy burned.
+
+  CalorieCounterTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: CalorieCounter
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/CalorieCounter.app/CalorieCounter
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  CalorieCounter:
+    build:
+      targets:
+        CalorieCounter: all
+        CalorieCounterTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - CalorieCounterTests
