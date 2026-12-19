@@ -79,7 +79,8 @@ public final class NutritionLookupService: Sendable {
         country: String = AppConfig.Defaults.country,
         dietType: DietaryType = AppConfig.Defaults.dietType,
         includeWebGrounding: Bool = false,
-        geminiModel: GeminiModel = AppConfig.Defaults.geminiModel
+        geminiModel: GeminiModel = AppConfig.Defaults.geminiModel,
+        thinkingLevel: GeminiThinkingLevel = AppConfig.Thinking.groundedNutritionLookup
     ) async -> [ReferenceFoodItem] {
         var results: [ReferenceFoodItem] = []
 
@@ -102,7 +103,8 @@ public final class NutritionLookupService: Sendable {
                query: query,
                country: country,
                dietType: dietType,
-               model: geminiModel
+               model: geminiModel,
+               thinkingLevel: thinkingLevel
            ) {
             results.insert(grounded.item, at: 0)
         }

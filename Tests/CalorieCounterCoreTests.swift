@@ -9,6 +9,13 @@ final class CalorieCounterCoreTests: XCTestCase {
         XCTAssertEqual(AppConfig.Defaults.geminiModel, .helium)
         XCTAssertEqual(AppConfig.Defaults.geminiModel.rawValue, "gemini-helium")
         XCTAssertEqual(UserProfile().geminiModel, .helium)
+        XCTAssertEqual(UserProfile().thinkingLevel, .high)
+        XCTAssertEqual(AppConfig.Thinking.mealAnalysis, .high)
+        XCTAssertEqual(AppConfig.Thinking.groundedNutritionLookup, .high)
+        XCTAssertEqual(AppConfig.Thinking.dietaryClassification, .medium)
+        XCTAssertEqual(GeminiModel.helium.normalizedThinkingLevel(.high), .high)
+        XCTAssertEqual(GeminiModel.hydrogen.normalizedThinkingLevel(.minimal), .low)
+        XCTAssertEqual(GeminiModel.flashLite.normalizedThinkingLevel(.xhigh), .high)
         XCTAssertEqual(AppConfig.Defaults.referenceSearchWeights, FTSColumnWeights(name: 4.0, aliases: 2.0, category: 1.0))
     }
 

@@ -25,14 +25,41 @@ public enum GeminiModel: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hydrogen, .neon: return .low
         }
     }
+
+    /// Clamps a requested thinking level to what the selected Gemini model supports.
+    public func normalizedThinkingLevel(_ requested: GeminiThinkingLevel) -> GeminiThinkingLevel {
+        switch self {
+        case .helium:
+            return requested
+        case .hydrogen, .neon:
+            return requested == .minimal ? .low : requested
+        case .flashLite:
+            return requested == .xhigh ? .high : requested
+        }
+    }
 }
 
-public enum GeminiThinkingLevel: String, Codable, CaseIterable, Sendable {
+public enum GeminiThinkingLevel: String, Codable, CaseIterable, Identifiable, Sendable {
     case minimal = "MINIMAL"
     case low = "LOW"
     case medium = "MEDIUM"
     case high = "HIGH"
     case xhigh = "XHIGH"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .minimal: return "Minimal (Fastest)"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High (Recommended)"
+        case .xhigh: return "Extra High"
+        }
+    }
+
+    /// Options surfaced to the user for meal analysis and web nutrition grounding.
+    public static let userSelectableCases: [GeminiThinkingLevel] = [.low, .medium, .high, .xhigh]
 }
 
 // MARK: - Search Relevance Weights
@@ -73,9 +100,19 @@ public enum AppConfig {
         public static let referenceSearchWeights: FTSColumnWeights = .referenceFoodDefault
     }
 
+    /// Task-specific reasoning effort defaults tuned for `gemini-helium`.
+    public enum Thinking {
+        /// Multimodal meal photo/text decomposition and portion reasoning.
+        public static let mealAnalysis: GeminiThinkingLevel = .high
+        /// Multi-source Google Search nutrition lookup and conflict reconciliation.
+        public static let groundedNutritionLookup: GeminiThinkingLevel = .high
+        /// One-time cached dietary classification for unfamiliar regional dishes or brands.
+        public static let dietaryClassification: GeminiThinkingLevel = .medium
+    }
+
     public enum API {
         public static let geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-        public static let geminiTimeoutSeconds: TimeInterval = 45
+        public static let geminiTimeoutSeconds: TimeInterval = 60
         public static let nutritionSearchTimeoutSeconds: TimeInterval = 12
         public static let openFoodFactsUserAgent = "CalorieCounteriOS/0.1 (personal nutrition tracker)"
         public static let usdaSearchEndpoint = "https://api.nal.usda.gov/fdc/v1/foods/search"

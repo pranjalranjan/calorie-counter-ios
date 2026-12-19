@@ -148,7 +148,8 @@ struct NutritionExplorerView: View {
             country: container.userProfile.defaultCountry,
             dietType: container.userProfile.dietType,
             includeWebGrounding: includeWebGrounding,
-            geminiModel: container.userProfile.geminiModel
+            geminiModel: container.userProfile.geminiModel,
+            thinkingLevel: container.userProfile.thinkingLevel
         )
         onlineResults = hits
         if hits.isEmpty {

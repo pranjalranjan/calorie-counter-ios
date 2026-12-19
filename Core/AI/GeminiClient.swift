@@ -167,7 +167,7 @@ public struct GeminiFunctionDeclaration: Encodable, Sendable {
 public struct GeminiThinkingConfig: Encodable, Sendable {
     public let thinkingLevel: GeminiThinkingLevel
 
-    public init(thinkingLevel: GeminiThinkingLevel = .low) {
+    public init(thinkingLevel: GeminiThinkingLevel = AppConfig.Thinking.mealAnalysis) {
         self.thinkingLevel = thinkingLevel
     }
 }
@@ -182,7 +182,7 @@ public struct GeminiGenerationConfig: Encodable, Sendable {
         temperature: Double? = 0.2,
         responseMimeType: String? = nil,
         responseSchema: JSONValue? = nil,
-        thinkingConfig: GeminiThinkingConfig? = GeminiThinkingConfig(thinkingLevel: .low)
+        thinkingConfig: GeminiThinkingConfig? = GeminiThinkingConfig(thinkingLevel: AppConfig.Thinking.mealAnalysis)
     ) {
         self.temperature = temperature
         self.responseMimeType = responseMimeType
@@ -295,7 +295,8 @@ public final class GeminiClient: Sendable {
         query: String,
         country: String = AppConfig.Defaults.country,
         dietType: DietaryType = AppConfig.Defaults.dietType,
-        model: GeminiModel = AppConfig.Defaults.geminiModel
+        model: GeminiModel = AppConfig.Defaults.geminiModel,
+        thinkingLevel: GeminiThinkingLevel = AppConfig.Thinking.groundedNutritionLookup
     ) async throws -> GroundedNutritionResult? {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return nil }
@@ -316,6 +317,7 @@ public final class GeminiClient: Sendable {
             dietType: dietType
         )
 
+        let effectiveThinking = model.normalizedThinkingLevel(thinkingLevel)
         let response = try await generateContent(
             model: model,
             systemInstruction: Prompts.groundedNutritionSystemInstruction,
@@ -323,7 +325,7 @@ public final class GeminiClient: Sendable {
             tools: [.googleSearchGrounding],
             generationConfig: GeminiGenerationConfig(
                 temperature: 0.1,
-                thinkingConfig: GeminiThinkingConfig(thinkingLevel: .low)
+                thinkingConfig: GeminiThinkingConfig(thinkingLevel: effectiveThinking)
             )
         )
 
@@ -397,26 +399,29 @@ public final class GeminiClient: Sendable {
         return GroundedNutritionResult(item: item, citations: citations)
     }
 
-    /// Lightweight LLM-assisted dietary classification for unfamiliar foods, new plant-based brands,
-    /// or regional dishes. Uses `MINIMAL` thinking for sub-second latency and low token cost.
+    /// LLM-assisted dietary classification for unfamiliar foods, new plant-based brands,
+    /// or regional dishes. Uses configured `dietaryClassification` thinking (`MEDIUM` by default)
+    /// and results are cached once on-device in SQLite.
     public func classifyDietaryFlag(
         name: String,
         category: String = "",
         ingredients: String = "",
-        model: GeminiModel = AppConfig.Defaults.geminiModel
+        model: GeminiModel = AppConfig.Defaults.geminiModel,
+        thinkingLevel: GeminiThinkingLevel = AppConfig.Thinking.dietaryClassification
     ) async throws -> DietaryVerdict {
         let prompt = Prompts.dietaryClassificationUserPrompt(
             name: name,
             category: category,
             ingredients: ingredients
         )
+        let effectiveThinking = model.normalizedThinkingLevel(thinkingLevel)
         let response = try await generateContent(
             model: model,
             systemInstruction: Prompts.dietaryClassificationSystemInstruction,
             contents: [GeminiContent(role: "user", parts: [.text(prompt)])],
             generationConfig: GeminiGenerationConfig(
                 temperature: 0.0,
-                thinkingConfig: GeminiThinkingConfig(thinkingLevel: model.fastestThinkingLevel)
+                thinkingConfig: GeminiThinkingConfig(thinkingLevel: effectiveThinking)
             )
         )
 

@@ -81,6 +81,7 @@ struct TodayView: View {
                     LabeledContent("Diet Mode", value: container.userProfile.dietType.displayName)
                     LabeledContent("Default Region", value: container.userProfile.defaultCountry)
                     LabeledContent("AI Model", value: container.userProfile.geminiModel.displayName)
+                    LabeledContent("Reasoning Effort", value: container.userProfile.thinkingLevel.displayName)
                 }
 
                 Section("Phase 1 Foundation Ready") {

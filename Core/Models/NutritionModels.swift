@@ -468,6 +468,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
     public var targetDailyDeficitKcal: Double
     public var dailyProteinTargetG: Double
     public var geminiModel: GeminiModel
+    public var thinkingLevel: GeminiThinkingLevel
     public var dishwareCalibration: DishwareCalibration
 
     public init(
@@ -484,6 +485,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
         targetDailyDeficitKcal: Double = 400,
         dailyProteinTargetG: Double = 110,
         geminiModel: GeminiModel = AppConfig.Defaults.geminiModel,
+        thinkingLevel: GeminiThinkingLevel = AppConfig.Thinking.mealAnalysis,
         dishwareCalibration: DishwareCalibration = DishwareCalibration()
     ) {
         self.id = id
@@ -499,7 +501,27 @@ public struct UserProfile: Codable, Equatable, Sendable {
         self.targetDailyDeficitKcal = targetDailyDeficitKcal
         self.dailyProteinTargetG = dailyProteinTargetG
         self.geminiModel = geminiModel
+        self.thinkingLevel = thinkingLevel
         self.dishwareCalibration = dishwareCalibration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? "default"
+        dietType = try c.decodeIfPresent(DietaryType.self, forKey: .dietType) ?? AppConfig.Defaults.dietType
+        defaultCountry = try c.decodeIfPresent(String.self, forKey: .defaultCountry) ?? AppConfig.Defaults.country
+        primaryCuisines = try c.decodeIfPresent([String].self, forKey: .primaryCuisines) ?? ["Indian home-cooked", "Swiss/European"]
+        birthYear = try c.decodeIfPresent(Int.self, forKey: .birthYear) ?? 1995
+        heightCm = try c.decodeIfPresent(Double.self, forKey: .heightCm) ?? 175
+        sexForBMR = try c.decodeIfPresent(BiologicalSexForBMR.self, forKey: .sexForBMR) ?? .male
+        currentWeightKg = try c.decodeIfPresent(Double.self, forKey: .currentWeightKg) ?? 75
+        targetWeightKg = try c.decodeIfPresent(Double.self, forKey: .targetWeightKg) ?? 70
+        defaultActiveKcal = try c.decodeIfPresent(Double.self, forKey: .defaultActiveKcal) ?? 350
+        targetDailyDeficitKcal = try c.decodeIfPresent(Double.self, forKey: .targetDailyDeficitKcal) ?? 400
+        dailyProteinTargetG = try c.decodeIfPresent(Double.self, forKey: .dailyProteinTargetG) ?? 110
+        geminiModel = try c.decodeIfPresent(GeminiModel.self, forKey: .geminiModel) ?? AppConfig.Defaults.geminiModel
+        thinkingLevel = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .thinkingLevel) ?? AppConfig.Thinking.mealAnalysis
+        dishwareCalibration = try c.decodeIfPresent(DishwareCalibration.self, forKey: .dishwareCalibration) ?? DishwareCalibration()
     }
 
     /// Mifflin-St Jeor resting energy estimate (kcal/day).

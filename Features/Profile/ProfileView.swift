@@ -97,6 +97,12 @@ struct ProfileView: View {
                             Text(model.displayName).tag(model)
                         }
                     }
+
+                    Picker("Reasoning Effort", selection: profileBinding(\.thinkingLevel)) {
+                        ForEach(GeminiThinkingLevel.userSelectableCases) { level in
+                            Text(level.displayName).tag(level)
+                        }
+                    }
                 }
 
                 Section("BMR & Daily Deficit Targets") {
