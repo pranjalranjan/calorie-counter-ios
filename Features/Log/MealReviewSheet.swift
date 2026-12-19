@@ -239,9 +239,24 @@ struct MealReviewSheet: View {
             Button {
                 isAddingComponent = true
             } label: {
-                Label("Add Component", systemImage: "plus.circle.fill")
-                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 7) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Add Component")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Color.accentColor.opacity(0.12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .stroke(Color.accentColor.opacity(0.30), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 11))
             }
+            .buttonStyle(.plain)
+            .padding(.vertical, 2)
         } header: {
             Text("Food Components")
         } footer: {
@@ -250,17 +265,20 @@ struct MealReviewSheet: View {
     }
 
     private func componentCard(index: Int, item: MealDraftItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let unitLabel = measureUnit(for: item)
+        let stepSize = quantityStep(for: item.unit)
+
+        return VStack(alignment: .leading, spacing: 12) {
             // Header: Name + Live Calories + Source/Confidence badges
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(item.name)
                         .font(.body.weight(.semibold))
                     HStack(spacing: 6) {
                         Text(item.sourceType.badgeLabel)
                             .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
                             .background(Color.accentColor.opacity(0.14))
                             .foregroundStyle(Color.accentColor)
                             .clipShape(Capsule())
@@ -278,7 +296,7 @@ struct MealReviewSheet: View {
                         "F \(Int(item.computedNutrition.macros.fatG.rounded()))g"
                     )
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                 }
             }
 
@@ -286,121 +304,198 @@ struct MealReviewSheet: View {
             if let note = item.assumptionNote, !note.isEmpty {
                 Text(note)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
             if let rec = item.reconciliationNote, !rec.isEmpty {
                 Text("Source note: \(rec)")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
 
             // 1-Tap Vegetarian Alternative Chips
             if !item.alternatives.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Did you mean?")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 7) {
                             ForEach(item.alternatives) { alt in
                                 Button {
                                     applyAlternativeChip(index: index, alternative: alt)
                                 } label: {
-                                    Text(alt.name)
-                                        .font(.caption.weight(.medium))
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.uturn.left")
+                                            .font(.caption2.weight(.semibold))
+                                        Text(alt.name)
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .foregroundStyle(Color.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color(.tertiarySystemFill))
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(Color.secondary.opacity(0.25), lineWidth: 0.8)
+                                    )
+                                    .clipShape(Capsule())
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonStyle(.plain)
                             }
                         }
                     }
                 }
             }
 
-            // Serving Presets
+            // Serving Presets (active filled pill vs subtle outlined pill)
             if item.availableServings.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         ForEach(item.availableServings) { serving in
                             let isSelected = abs(item.gramsEquivalent - serving.grams) < 1.0
-                            Button(serving.label) {
+                            Button {
+                                guard draft.items.indices.contains(index) else { return }
                                 draft.items[index].unit = serving.unit
                                 draft.items[index].quantity = (serving.unit == "g" || serving.unit == "ml") ? serving.grams : 1
                                 draft.items[index].updateGramsDirectly(serving.grams)
+                            } label: {
+                                Text(serving.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(isSelected ? Color.accentColor : Color.secondary.opacity(0.22), lineWidth: 0.8)
+                                    )
+                                    .clipShape(Capsule())
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .tint(isSelected ? .accentColor : .secondary)
+                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.vertical, 1)
                 }
             }
 
-            // Instant Quantity & Gram Controls
-            let stepSize = quantityStep(for: item.unit)
-            Stepper(
-                value: Binding(
-                    get: { draft.items.indices.contains(index) ? draft.items[index].quantity : item.quantity },
-                    set: { newQty in
-                        guard draft.items.indices.contains(index) else { return }
-                        draft.items[index].updateQuantity(
-                            newQty,
-                            calibration: container.userProfile.dishwareCalibration
-                        )
+            // Unified Portion & Fine-Tune Weight Surface (no overlapping gray native Steppers)
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Portion")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text("\(formattedQuantity(item.quantity)) \(item.unit)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                            Text("(\(Int(item.gramsEquivalent.rounded())) \(unitLabel))")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                        }
                     }
-                ),
-                in: stepSize...2000,
-                step: stepSize
-            ) {
-                Text("Portion: \(formattedQuantity(item.quantity)) \(item.unit) (\(Int(item.gramsEquivalent.rounded())) g)")
-                    .font(.subheadline)
-            }
 
-            Stepper(
-                value: Binding(
-                    get: { draft.items.indices.contains(index) ? draft.items[index].gramsEquivalent : item.gramsEquivalent },
-                    set: { newGrams in
-                        guard draft.items.indices.contains(index) else { return }
-                        draft.items[index].updateGramsDirectly(newGrams)
+                    Spacer()
+
+                    HStack(spacing: 10) {
+                        circleAdjustButton(systemImage: "minus", disabled: item.quantity <= stepSize) {
+                            guard draft.items.indices.contains(index) else { return }
+                            let next = max(stepSize, draft.items[index].quantity - stepSize)
+                            draft.items[index].updateQuantity(
+                                next,
+                                calibration: container.userProfile.dishwareCalibration
+                            )
+                        }
+
+                        circleAdjustButton(systemImage: "plus", disabled: item.quantity >= 2000) {
+                            guard draft.items.indices.contains(index) else { return }
+                            let next = min(2000, draft.items[index].quantity + stepSize)
+                            draft.items[index].updateQuantity(
+                                next,
+                                calibration: container.userProfile.dishwareCalibration
+                            )
+                        }
                     }
-                ),
-                in: 5...2000,
-                step: 5
-            ) {
-                Text("Exact weight: \(Int(item.gramsEquivalent.rounded())) g / ml")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+                }
 
-            // Oil / Richness Toggle (cooked dishes only — hidden for packaged items!)
+                Divider()
+
+                HStack(spacing: 6) {
+                    Text("Fine-tune:")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.secondary)
+                    Text("\(Int(item.gramsEquivalent.rounded())) \(unitLabel)")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.primary)
+
+                    Spacer()
+
+                    nudgePill(label: "-10", disabled: item.gramsEquivalent <= 15) {
+                        guard draft.items.indices.contains(index) else { return }
+                        draft.items[index].updateGramsDirectly(max(5, draft.items[index].gramsEquivalent - 10))
+                    }
+                    nudgePill(label: "-5", disabled: item.gramsEquivalent <= 10) {
+                        guard draft.items.indices.contains(index) else { return }
+                        draft.items[index].updateGramsDirectly(max(5, draft.items[index].gramsEquivalent - 5))
+                    }
+                    nudgePill(label: "+5", disabled: item.gramsEquivalent >= 1995) {
+                        guard draft.items.indices.contains(index) else { return }
+                        draft.items[index].updateGramsDirectly(min(2000, draft.items[index].gramsEquivalent + 5))
+                    }
+                    nudgePill(label: "+10", disabled: item.gramsEquivalent >= 1990) {
+                        guard draft.items.indices.contains(index) else { return }
+                        draft.items[index].updateGramsDirectly(min(2000, draft.items[index].gramsEquivalent + 10))
+                    }
+                }
+            }
+            .padding(11)
+            .background(Color(.secondarySystemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            // Oil / Richness Selector (cooked dishes only — hidden for packaged items!)
             if item.isCookedDish {
-                Picker(
-                    "Oil / Richness",
-                    selection: Binding(
-                        get: { draft.items.indices.contains(index) ? draft.items[index].oilRichness : .normal },
-                        set: { level in
+                HStack(spacing: 6) {
+                    ForEach(OilRichnessLevel.allCases) { level in
+                        let isSelected = item.oilRichness == level
+                        Button {
                             guard draft.items.indices.contains(index) else { return }
                             draft.items[index].applyOilRichness(level)
+                        } label: {
+                            Text(level.displayName)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                    )
-                ) {
-                    ForEach(OilRichnessLevel.allCases) { level in
-                        Text(level.displayName).tag(level)
+                        .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.segmented)
             }
 
-            // Component Actions: Swap, Pin as Staple, Remove
-            HStack(spacing: 12) {
+            // Component Actions: sleek pill buttons with tight icon+text spacing
+            HStack(spacing: 8) {
                 Button {
                     activeSwapTarget = SwapTarget(id: item.id, name: item.name)
                 } label: {
-                    Label("Swap", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.caption.weight(.medium))
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.caption.weight(.semibold))
+                        Text("Swap")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(Color.blue)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.blue.opacity(0.11))
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.blue.opacity(0.25), lineWidth: 0.8)
+                    )
+                    .clipShape(Capsule())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
 
                 let isPinned = pinnedItemIDs.contains(item.id)
                 Button {
@@ -410,23 +505,45 @@ struct MealReviewSheet: View {
                         pinnedItemIDs.insert(item.id)
                     }
                 } label: {
-                    Label(isPinned ? "Pinned Staple" : "Pin Staple", systemImage: isPinned ? "star.fill" : "star")
-                        .font(.caption.weight(.medium))
+                    HStack(spacing: 5) {
+                        Image(systemName: isPinned ? "star.fill" : "star")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isPinned ? Color.white : Color.orange)
+                        Text(isPinned ? "Pinned Staple" : "Pin Staple")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isPinned ? Color.white : Color.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(isPinned ? Color.orange : Color.orange.opacity(0.10))
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.orange.opacity(isPinned ? 1.0 : 0.30), lineWidth: 0.8)
+                    )
+                    .clipShape(Capsule())
                 }
-                .buttonStyle(.bordered)
-                .tint(isPinned ? .yellow : .secondary)
-                .controlSize(.small)
+                .buttonStyle(.plain)
 
                 Spacer()
 
-                Button(role: .destructive) {
+                Button {
                     removeItem(id: item.id)
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.caption)
+                    Image(systemName: "trash.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.red)
+                        .frame(width: 32, height: 32)
+                        .background(Color.red.opacity(0.11))
+                        .overlay(
+                            Circle()
+                                .stroke(Color.red.opacity(0.22), lineWidth: 0.8)
+                        )
+                        .clipShape(Circle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(item.name)")
             }
+            .padding(.top, 2)
         }
     }
 
@@ -601,6 +718,52 @@ struct MealReviewSheet: View {
             return "\(Int(value.rounded()))"
         }
         return String(format: "%.1f", value)
+    }
+
+    private func measureUnit(for item: MealDraftItem) -> String {
+        let u = item.unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if u == "ml" || u == "bottle" || u == "can" || u == "glass" {
+            return "ml"
+        }
+        if item.availableServings.contains(where: { $0.unit.lowercased() == "ml" || $0.label.lowercased().contains(" ml") }) {
+            return "ml"
+        }
+        return "g"
+    }
+
+    private func circleAdjustButton(systemImage: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.caption.bold())
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : Color.accentColor)
+                .frame(width: 30, height: 30)
+                .background(disabled ? Color(.tertiarySystemFill) : Color.accentColor.opacity(0.14))
+                .overlay(
+                    Circle()
+                        .stroke(disabled ? Color.secondary.opacity(0.15) : Color.accentColor.opacity(0.32), lineWidth: 1)
+                )
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func nudgePill(label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : Color.primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(.tertiarySystemFill))
+                .overlay(
+                    Capsule()
+                        .stroke(Color.secondary.opacity(disabled ? 0.12 : 0.28), lineWidth: 0.8)
+                )
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
     }
 
     private func macroPill(label: String, grams: Double, color: Color) -> some View {
