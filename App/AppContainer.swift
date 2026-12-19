@@ -13,6 +13,9 @@ public final class AppContainer: ObservableObject {
     public let nutritionLookup: NutritionLookupService
     public let mealAnalyzer: GeminiMealAnalyzer
     public let learningService: MealLearningService
+    public let energyEngine: EnergyEngine
+    public let healthKitService: HealthKitService
+    public let analyticsEngine: ReportsAnalyticsEngine
 
     @Published public var userProfile: UserProfile
     @Published public var referenceStats: ReferenceDBStats?
@@ -20,6 +23,8 @@ public final class AppContainer: ObservableObject {
     @Published public var hasUSDAKey: Bool
     @Published public var startupError: String?
     @Published public var mealDataVersion: Int = 0
+
+    private var externalSyncObserver: NSObjectProtocol?
 
     public init() {
         let keychain = KeychainService()
@@ -40,6 +45,7 @@ public final class AppContainer: ObservableObject {
         let off = OpenFoodFactsClient(database: db)
         let usda = USDAClient(keychain: keychain, database: db)
         let gemini = GeminiClient(keychain: keychain, database: db)
+        let energy = EnergyEngine(database: db)
         self.openFoodFacts = off
         self.usda = usda
         self.gemini = gemini
@@ -60,11 +66,28 @@ public final class AppContainer: ObservableObject {
             database: db,
             photoStore: self.photoStore
         )
+        self.energyEngine = energy
+        self.healthKitService = HealthKitService()
+        self.analyticsEngine = ReportsAnalyticsEngine(database: db, energyEngine: energy)
 
         self.userProfile = (try? db.loadUserProfile()) ?? UserProfile()
         self.referenceStats = db.referenceStats()
         self.hasGeminiKey = keychain.hasKey(.geminiAPIKey)
         self.hasUSDAKey = keychain.hasKey(.usdaAPIKey)
+
+        self.externalSyncObserver = NotificationCenter.default.addObserver(
+            forName: .calorieCounterExternalDataSynced,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let refreshed = try? self.database.loadUserProfile() {
+                    self.userProfile = refreshed
+                }
+                self.notifyMealsChanged()
+            }
+        }
     }
 
     public func saveProfile(_ updated: UserProfile) {

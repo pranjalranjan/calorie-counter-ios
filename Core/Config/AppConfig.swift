@@ -162,4 +162,47 @@ public enum AppConfig {
         public static let staplePortionBlendAlpha: Double = 0.35
         public static let maxQuickLogStaples: Int = 8
     }
+
+    public enum Energy {
+        /// CoreMotion CMPedometer retains up to 7 rolling days of step & distance history on-device.
+        public static let pedometerLookbackDays: Int = 7
+        /// Conservative walking energy coefficient per step per kg body weight (~0.0375 kcal/step at 75 kg).
+        public static let kcalPerStepPerKg: Double = 0.0005
+        /// Walking energy coefficient per km per kg body weight (~48.8 kcal/km at 75 kg).
+        public static let kcalPerKmPerKg: Double = 0.65
+        /// Standard metabolic conversion (~7,700 kcal per kg body fat change).
+        public static let kcalPerKgFat: Double = 7700.0
+    }
+
+    public enum MicronutrientRDA {
+        /// Threshold ratio below which a 7-day average triggers a micronutrient gap alert.
+        public static let gapAlertRatio: Double = 0.65
+
+        public static let calciumMg: Double = 1000.0
+        public static let potassiumMg: Double = 3400.0
+        public static let sodiumUpperLimitMg: Double = 2300.0
+        public static let vitaminB12Ug: Double = 2.4
+        public static let vitaminDUg: Double = 15.0
+        public static let folateUg: Double = 400.0
+
+        public static func ironMg(for sex: BiologicalSexForBMR) -> Double {
+            sex == .male ? 8.0 : 18.0
+        }
+
+        public static func zincMg(for sex: BiologicalSexForBMR) -> Double {
+            sex == .male ? 11.0 : 8.0
+        }
+
+        public static func magnesiumMg(for sex: BiologicalSexForBMR) -> Double {
+            sex == .male ? 400.0 : 310.0
+        }
+
+        public static func vitaminCMg(for sex: BiologicalSexForBMR) -> Double {
+            sex == .male ? 90.0 : 75.0
+        }
+
+        public static func vitaminAUg(for sex: BiologicalSexForBMR) -> Double {
+            sex == .male ? 900.0 : 700.0
+        }
+    }
 }
