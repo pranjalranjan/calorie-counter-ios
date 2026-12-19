@@ -109,6 +109,12 @@ struct ProfileView: View {
                     } label: {
                         Label("Saved Places (Home & Office)", systemImage: "mappin.and.ellipse")
                     }
+
+                    NavigationLink {
+                        PersonalMemoryView()
+                    } label: {
+                        Label("Personal Staples & Learned Rules", systemImage: "brain.head.profile")
+                    }
                 }
 
                 Section("BMR & Daily Deficit Targets") {

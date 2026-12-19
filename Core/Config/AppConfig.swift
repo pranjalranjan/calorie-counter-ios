@@ -154,4 +154,12 @@ public enum AppConfig {
         public static let atwaterMinRatio: Double = 0.6
         public static let atwaterMaxRatio: Double = 1.5
     }
+
+    public enum Memory {
+        /// Number of confirmed meal occurrences before an item is automatically promoted to a Personal Staple.
+        public static let autoPromoteStapleThreshold: Int = 2
+        /// EMA smoothing weight for updating a Personal Staple's usual portion size when logged again.
+        public static let staplePortionBlendAlpha: Double = 0.35
+        public static let maxQuickLogStaples: Int = 8
+    }
 }

@@ -234,6 +234,181 @@ public final class GeminiMealAnalyzer: Sendable {
         )
     }
 
+    /// Applies a natural-language quick-fix instruction (e.g., "half the rice, swap tofu for pea protein, add ChariTea red")
+    /// to an existing `MealDraft` using the same grounded tool-calling loop, while preserving verified nutrition
+    /// records for unchanged items and retaining the original capture metadata/embedding.
+    public func refineDraft(
+        _ currentDraft: MealDraft,
+        instruction: String,
+        profile: UserProfile
+    ) async throws -> MealDraft {
+        let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw MealAnalyzerError.emptyInput
+        }
+
+        let correctionRules = (try? database.fetchCorrectionRules(limit: AppConfig.Agent.maxCorrectionRulesInPrompt)) ?? []
+        let topStaples = (try? database.searchPersonalStaples(query: nil, limit: AppConfig.Agent.maxStaplesInPrompt)) ?? []
+
+        // Pre-seed catalog from existing draft items so unchanged components retain verified per-100g & micronutrient data
+        var resolvedCatalog: [String: ReferenceFoodItem] = [:]
+        var serializedComponents: [[String: Any]] = []
+        for item in currentDraft.items {
+            let stableID = item.matchedFoodID ?? "draft:\(item.id)"
+            let synthetic = ReferenceFoodItem(
+                id: stableID,
+                source: item.sourceType,
+                name: item.name,
+                category: item.isCookedDish ? .other : .packagedFood,
+                country: currentDraft.locationCountry,
+                dietFlag: DietaryGuardrails.classify(name: item.name, database: database),
+                per100g: item.per100g,
+                servings: item.availableServings,
+                hasMicronutrients: item.hasMicronutrientData,
+                sourceURL: item.sourceRef,
+                confidence: item.confidence,
+                reconciliationNote: item.reconciliationNote
+            )
+            resolvedCatalog[stableID] = synthetic
+            serializedComponents.append([
+                "name": item.name,
+                "matchedFoodId": stableID,
+                "quantity": item.quantity,
+                "unit": item.unit,
+                "gramsEstimate": item.gramsEquivalent,
+                "oilRichness": item.oilRichness.rawValue,
+                "confidence": item.confidence.rawValue
+            ])
+        }
+
+        let draftSummaryObj: [String: Any] = [
+            "mealSummary": currentDraft.summary,
+            "detectedContext": currentDraft.mealContext.rawValue,
+            "components": serializedComponents
+        ]
+        let draftJSONData = try? JSONSerialization.data(withJSONObject: draftSummaryObj, options: [.sortedKeys])
+        let draftJSONString = draftJSONData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+
+        let systemInstruction = Prompts.mealAnalysisSystemInstruction(
+            profile: profile,
+            correctionRules: correctionRules,
+            topStaples: topStaples
+        )
+        let userPrompt = Prompts.mealRefinementUserPrompt(
+            currentDraftJSON: draftJSONString,
+            userInstruction: trimmed,
+            mealContext: currentDraft.mealContext,
+            countryCode: currentDraft.locationCountry
+        )
+
+        let model = profile.geminiModel
+        let thinking = model.normalizedThinkingLevel(profile.thinkingLevel)
+        let toolDefs: [GeminiTool] = [.functions(Self.toolDeclarations())]
+
+        var conversation: [GeminiContent] = [GeminiContent(role: "user", parts: [.text(userPrompt)])]
+        var toolTrace = currentDraft.toolTrace
+        var finalRawText: String?
+
+        for round in 0..<AppConfig.Agent.maxToolCallRounds {
+            let allowTools = (round < AppConfig.Agent.maxToolCallRounds - 1)
+            let response = try await gemini.generateContent(
+                model: model,
+                systemInstruction: systemInstruction,
+                contents: conversation,
+                tools: allowTools ? toolDefs : nil,
+                generationConfig: GeminiGenerationConfig(
+                    temperature: AppConfig.Agent.analysisTemperature,
+                    thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
+                )
+            )
+
+            let functionCalls = response.firstFunctionCalls
+            if !functionCalls.isEmpty && allowTools {
+                if let modelContent = response.candidates?.first?.content {
+                    conversation.append(modelContent)
+                }
+                var responseParts: [GeminiPart] = []
+                for call in functionCalls {
+                    let (payload, items, traceEntry) = await executeToolCall(
+                        call,
+                        defaultCountry: currentDraft.locationCountry,
+                        dietType: profile.dietType,
+                        model: model,
+                        thinkingLevel: thinking
+                    )
+                    for item in items {
+                        resolvedCatalog[item.id] = item
+                    }
+                    toolTrace.append("refine:\(traceEntry)")
+                    responseParts.append(
+                        GeminiPart(
+                            functionResponse: GeminiFunctionResponse(
+                                name: call.name,
+                                response: payload
+                            )
+                        )
+                    )
+                }
+                conversation.append(GeminiContent(role: "user", parts: responseParts))
+            } else {
+                finalRawText = response.firstText
+                break
+            }
+        }
+
+        guard let rawText = finalRawText, !rawText.isEmpty else {
+            throw MealAnalyzerError.invalidAnalysisPayload("Model returned no refined meal JSON.")
+        }
+
+        let jsonPayload = Self.extractJSONObject(from: rawText)
+        guard let data = jsonPayload.data(using: .utf8),
+              let dto = try? JSONDecoder().decode(MealAnalysisResponseDTO.self, from: data) else {
+            throw MealAnalyzerError.invalidAnalysisPayload("Malformed refined JSON structure.")
+        }
+
+        let effectiveContext = dto.detectedContext
+            .flatMap { MealContext(rawValue: $0.lowercased()) }
+            ?? currentDraft.mealContext
+
+        var updatedItems: [MealDraftItem] = []
+        var usedExistingIDs: Set<String> = []
+
+        for comp in dto.components {
+            if var verified = buildVerifiedDraftItem(
+                from: comp,
+                resolvedCatalog: resolvedCatalog,
+                profile: profile,
+                mealContext: effectiveContext
+            ) {
+                // Preserve item ID when updating an existing item so edit-diff learning tracks it accurately
+                if let existing = currentDraft.items.first(where: { old in
+                    !usedExistingIDs.contains(old.id) && (
+                        (old.matchedFoodID != nil && old.matchedFoodID == verified.matchedFoodID)
+                        || old.name.lowercased() == verified.name.lowercased()
+                        || ("draft:\(old.id)" == comp.matchedFoodId)
+                    )
+                }) {
+                    verified.id = existing.id
+                    usedExistingIDs.insert(existing.id)
+                }
+                updatedItems.append(verified)
+            }
+        }
+
+        return MealDraft(
+            summary: dto.mealSummary?.isEmpty == false ? dto.mealSummary! : currentDraft.summary,
+            mealContext: effectiveContext,
+            venueName: currentDraft.venueName,
+            locationCountry: currentDraft.locationCountry,
+            capturedAt: currentDraft.capturedAt,
+            items: updatedItems,
+            similarPastMeals: currentDraft.similarPastMeals,
+            embedding: currentDraft.embedding,
+            aiInitialProposalJSON: currentDraft.aiInitialProposalJSON,
+            toolTrace: toolTrace
+        )
+    }
+
     // MARK: - Tool Dispatch
 
     private func executeToolCall(

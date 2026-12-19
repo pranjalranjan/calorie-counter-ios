@@ -467,6 +467,15 @@ public final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    public func deleteDietaryClassification(normalizedName: String) throws {
+        let key = DietaryGuardrails.normalizedKey(for: normalizedName)
+        guard !key.isEmpty else { return }
+        try userDB.run(
+            "DELETE FROM dietary_classifications WHERE normalized_name = ?;",
+            bindings: [.text(key)]
+        )
+    }
+
     // MARK: - Nutrition API Cache
 
     public func loadCachedFoods(
@@ -600,6 +609,51 @@ public final class AppDatabase: @unchecked Sendable {
         )
     }
 
+    public func findPersonalStaple(canonicalName: String) throws -> PersonalStaple? {
+        let normalized = canonicalName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        return try userDB.query(
+            """
+            SELECT id, canonical_name, aliases_json, brand, usual_context, default_quantity,
+                   default_unit, default_grams, per_100g_json, has_micronutrients, usage_count, reference_image_path
+            FROM personal_staples
+            WHERE lower(canonical_name) = ?
+            LIMIT 1;
+            """,
+            bindings: [.text(normalized)]
+        ) { row in
+            let aliases = (try? decoder.decode([String].self, from: Data(row.string(at: 2).utf8))) ?? []
+            let per100g = (try? decoder.decode(NutrientProfile.self, from: Data(row.string(at: 8).utf8))) ?? .zero
+            return PersonalStaple(
+                id: row.string(at: 0),
+                canonicalName: row.string(at: 1),
+                aliases: aliases,
+                brand: row.optionalString(at: 3),
+                usualContext: MealContext(rawValue: row.string(at: 4)) ?? .homeCooked,
+                defaultQuantity: row.double(at: 5),
+                defaultUnit: row.string(at: 6),
+                defaultGrams: row.double(at: 7),
+                per100g: per100g,
+                hasMicronutrients: row.bool(at: 9),
+                usageCount: row.int(at: 10),
+                referenceImagePath: row.optionalString(at: 11)
+            )
+        }.first
+    }
+
+    public func deletePersonalStaple(id: String) throws {
+        try userDB.run("DELETE FROM personal_staples WHERE id = ?;", bindings: [.text(id)])
+    }
+
+    public func countConfirmedItemOccurrences(name: String) throws -> Int {
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return 0 }
+        return try userDB.query(
+            "SELECT COUNT(*) FROM meal_items WHERE lower(trim(name)) = ?;",
+            bindings: [.text(normalized)]
+        ) { $0.int(at: 0) }.first ?? 0
+    }
+
     // MARK: - Correction Rules
 
     public func recordCorrection(aiGuessed: String, userCorrected: String, context: MealContext) throws {
@@ -644,6 +698,10 @@ public final class AppDatabase: @unchecked Sendable {
                 lastSeenAt: Date(timeIntervalSince1970: row.double(at: 5))
             )
         }
+    }
+
+    public func deleteCorrectionRule(id: String) throws {
+        try userDB.run("DELETE FROM correction_rules WHERE id = ?;", bindings: [.text(id)])
     }
 
     // MARK: - Meals & Multimodal Vector Memory

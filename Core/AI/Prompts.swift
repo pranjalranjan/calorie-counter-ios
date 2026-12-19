@@ -259,6 +259,32 @@ public enum Prompts {
         return lines.joined(separator: "\n")
     }
 
+    public static func mealRefinementUserPrompt(
+        currentDraftJSON: String,
+        userInstruction: String,
+        mealContext: MealContext,
+        countryCode: String
+    ) -> String {
+        """
+        CURRENT MEAL DRAFT (JSON):
+        \(currentDraftJSON)
+
+        MEAL CONTEXT:
+        - Setting: \(mealContext.displayName) (\(mealContext.rawValue))
+        - Country/Market: \(countryCode.uppercased())
+
+        USER QUICK-FIX REQUEST:
+        "\(userInstruction)"
+
+        INSTRUCTIONS:
+        1. Apply ONLY the edits requested by the user (e.g., adjust quantity/portion, halve/double an item, swap one food for another, change oil richness, add a missing item, or remove an item).
+        2. Preserve all unchanged components, their `matchedFoodId`, units, and amounts as closely as possible.
+        3. Whenever you ADD a new item or SWAP an item to a different food, you MUST call your nutrition lookup tools (`search_personal_staples`, `search_local_nutrition_db`, `search_open_food_facts`, `search_usda_fdc`, or `lookup_web_nutrition`) to fetch its verified nutrition `id` and serving sizes first.
+        4. Respect all dietary guardrails (never introduce meat, poultry, fish, or seafood for vegetarian users) and anti-double-counting rules for oil, sugar, and salt.
+        5. Return ONLY the updated compact JSON object (no markdown fences) matching the exact meal analysis schema.
+        """
+    }
+
     // MARK: - Connectivity Check
 
     public static let connectionTestPrompt = "Reply with exactly: OK"
