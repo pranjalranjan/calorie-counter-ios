@@ -124,16 +124,31 @@ public struct GeminiPart: Codable, Sendable {
 public struct GeminiInlineData: Codable, Sendable {
     public let mimeType: String
     public let data: String
+
+    public init(mimeType: String, data: String) {
+        self.mimeType = mimeType
+        self.data = data
+    }
 }
 
 public struct GeminiFunctionCall: Codable, Sendable {
     public let name: String
     public let args: [String: JSONValue]?
+
+    public init(name: String, args: [String: JSONValue]? = nil) {
+        self.name = name
+        self.args = args
+    }
 }
 
 public struct GeminiFunctionResponse: Codable, Sendable {
     public let name: String
     public let response: [String: JSONValue]
+
+    public init(name: String, response: [String: JSONValue]) {
+        self.name = name
+        self.response = response
+    }
 }
 
 public struct GeminiTool: Encodable, Sendable {
@@ -194,6 +209,10 @@ public struct GeminiGenerationConfig: Encodable, Sendable {
 public struct GeminiGenerateResponse: Decodable, Sendable {
     public let candidates: [GeminiCandidate]?
 
+    public init(candidates: [GeminiCandidate]?) {
+        self.candidates = candidates
+    }
+
     public var firstText: String? {
         candidates?.first?.content?.parts.compactMap { $0.text }.joined(separator: "\n")
     }
@@ -210,36 +229,96 @@ public struct GeminiGenerateResponse: Decodable, Sendable {
 public struct GeminiCandidate: Decodable, Sendable {
     public let content: GeminiContent?
     public let groundingMetadata: GeminiGroundingMetadata?
+
+    public init(content: GeminiContent?, groundingMetadata: GeminiGroundingMetadata? = nil) {
+        self.content = content
+        self.groundingMetadata = groundingMetadata
+    }
 }
 
 public struct GeminiGroundingMetadata: Decodable, Sendable {
     public let groundingChunks: [GeminiGroundingChunk]?
+
+    public init(groundingChunks: [GeminiGroundingChunk]? = nil) {
+        self.groundingChunks = groundingChunks
+    }
 }
 
 public struct GeminiGroundingChunk: Decodable, Sendable {
     public let web: GeminiGroundingWeb?
+
+    public init(web: GeminiGroundingWeb? = nil) {
+        self.web = web
+    }
 }
 
 public struct GeminiGroundingWeb: Decodable, Sendable {
     public let uri: String?
     public let title: String?
+
+    public init(uri: String? = nil, title: String? = nil) {
+        self.uri = uri
+        self.title = title
+    }
 }
 
 public struct GroundedNutritionResult: Sendable {
     public let item: ReferenceFoodItem
     public let citations: [String]
+
+    public init(item: ReferenceFoodItem, citations: [String] = []) {
+        self.item = item
+        self.citations = citations
+    }
 }
 
 public struct DietaryVerdict: Sendable {
     public let dietFlag: DietFlag
     public let reason: String?
+
+    public init(dietFlag: DietFlag, reason: String? = nil) {
+        self.dietFlag = dietFlag
+        self.reason = reason
+    }
+}
+
+public protocol GeminiAPIProviding: Sendable {
+    func generateContent(
+        model: GeminiModel,
+        systemInstruction: String?,
+        contents: [GeminiContent],
+        tools: [GeminiTool]?,
+        generationConfig: GeminiGenerationConfig
+    ) async throws -> GeminiGenerateResponse
+
+    func groundedWebNutritionLookup(
+        query: String,
+        country: String,
+        dietType: DietaryType,
+        model: GeminiModel,
+        thinkingLevel: GeminiThinkingLevel
+    ) async throws -> GroundedNutritionResult?
+
+    func classifyDietaryFlag(
+        name: String,
+        category: String,
+        ingredients: String,
+        model: GeminiModel,
+        thinkingLevel: GeminiThinkingLevel
+    ) async throws -> DietaryVerdict
+
+    func embedMultimodal(
+        text: String?,
+        imageJPEGData: Data?,
+        outputDimensionality: Int
+    ) async throws -> [Float]
 }
 
 // MARK: - Gemini Client
 
 /// Direct HTTPS client for the Gemini Developer API (`gemini-helium` by default, `gemini-embedding-2`,
 /// and Google Search Grounding). Reads the API key exclusively from iOS Keychain via `x-goog-api-key` header.
-public final class GeminiClient: Sendable {
+public final class GeminiClient: GeminiAPIProviding, Sendable {
     private let baseURL: String
     private let session: URLSession
     private let keychain: KeychainService

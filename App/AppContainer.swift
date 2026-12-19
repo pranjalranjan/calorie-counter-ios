@@ -5,10 +5,13 @@ import SwiftUI
 public final class AppContainer: ObservableObject {
     public let database: AppDatabase
     public let keychain: KeychainService
+    public let photoStore: MealPhotoStore?
+    public let locationService: LocationContextService
     public let openFoodFacts: OpenFoodFactsClient
     public let usda: USDAClient
     public let gemini: GeminiClient
     public let nutritionLookup: NutritionLookupService
+    public let mealAnalyzer: GeminiMealAnalyzer
 
     @Published public var userProfile: UserProfile
     @Published public var referenceStats: ReferenceDBStats?
@@ -24,12 +27,13 @@ public final class AppContainer: ObservableObject {
         do {
             db = try AppDatabase.makeDefault()
         } catch {
-            // Fallback to temporary path so UI can still present a clear error state
             let fallback = NSTemporaryDirectory() + "calorie_counter_fallback.sqlite"
             db = try! AppDatabase(userDBPath: fallback, referenceDBPath: nil)
             self.startupError = error.localizedDescription
         }
         self.database = db
+        self.photoStore = try? MealPhotoStore.makeDefault()
+        self.locationService = LocationContextService()
 
         let off = OpenFoodFactsClient(database: db)
         let usda = USDAClient(keychain: keychain, database: db)
@@ -42,6 +46,13 @@ public final class AppContainer: ObservableObject {
             openFoodFacts: off,
             usda: usda,
             gemini: gemini
+        )
+        self.mealAnalyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: gemini,
+            openFoodFacts: off,
+            usda: usda,
+            photoStore: self.photoStore
         )
 
         self.userProfile = (try? db.loadUserProfile()) ?? UserProfile()
