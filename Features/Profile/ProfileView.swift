@@ -115,6 +115,12 @@ struct ProfileView: View {
                     } label: {
                         Label("Personal Staples & Learned Rules", systemImage: "brain.head.profile")
                     }
+
+                    NavigationLink {
+                        AppleHealthSyncGuideView()
+                    } label: {
+                        Label("Steps & Apple Health Sync", systemImage: "flame.fill")
+                    }
                 }
 
                 Section("BMR & Daily Deficit Targets") {

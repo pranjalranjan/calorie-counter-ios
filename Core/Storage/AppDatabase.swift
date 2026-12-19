@@ -802,6 +802,58 @@ public final class AppDatabase: @unchecked Sendable {
         try userDB.run("DELETE FROM meal_logs WHERE id = ?;", bindings: [.text(id)])
     }
 
+    public func fetchMeals(fromDateKey startKey: String, toDateKey endKey: String) throws -> [MealLog] {
+        try userDB.query(
+            """
+            SELECT id, logged_at, date_key, input_text, image_path, meal_context, venue_name,
+                   location_country, ai_initial_proposal_json, multimodal_embedding
+            FROM meal_logs
+            WHERE date_key >= ? AND date_key <= ?
+            ORDER BY logged_at DESC;
+            """,
+            bindings: [.text(startKey), .text(endKey)]
+        ) { row in
+            try buildMealLog(from: row)
+        }
+    }
+
+    public func searchMeals(query rawQuery: String, context: MealContext? = nil, limit: Int = 100) throws -> [MealLog] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        var conditions: [String] = []
+        var bindings: [SQLiteValue] = []
+
+        if let context {
+            conditions.append("m.meal_context = ?")
+            bindings.append(.text(context.rawValue))
+        }
+        if !trimmed.isEmpty {
+            let pattern = "%\(trimmed)%"
+            conditions.append("""
+                (IFNULL(m.input_text, '') LIKE ?
+                 OR IFNULL(m.venue_name, '') LIKE ?
+                 OR EXISTS (SELECT 1 FROM meal_items i WHERE i.meal_id = m.id AND i.name LIKE ?))
+                """)
+            bindings.append(contentsOf: [.text(pattern), .text(pattern), .text(pattern)])
+        }
+
+        let whereClause = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
+        bindings.append(.int(limit))
+
+        return try userDB.query(
+            """
+            SELECT m.id, m.logged_at, m.date_key, m.input_text, m.image_path, m.meal_context, m.venue_name,
+                   m.location_country, m.ai_initial_proposal_json, m.multimodal_embedding
+            FROM meal_logs m
+            \(whereClause)
+            ORDER BY m.logged_at DESC
+            LIMIT ?;
+            """,
+            bindings: bindings
+        ) { row in
+            try buildMealLog(from: row)
+        }
+    }
+
     /// Performs fast on-device exact cosine similarity via Apple Accelerate (vDSP),
     /// adding a slight bonus when the past meal matches the current location context.
     public func findSimilarMeals(
@@ -863,15 +915,17 @@ public final class AppDatabase: @unchecked Sendable {
         try userDB.query(
             """
             SELECT id, meal_id, name, quantity, unit, grams_equivalent, per_100g_json,
-                   has_micronutrient_data, source_type, source_ref, confidence, assumption_note, alternatives_json
+                   computed_nutrition_json, has_micronutrient_data, source_type, source_ref,
+                   confidence, assumption_note, alternatives_json
             FROM meal_items
             WHERE meal_id = ?;
             """,
             bindings: [.text(mealID)]
         ) { row in
             let per100g = (try? decoder.decode(NutrientProfile.self, from: Data(row.string(at: 6).utf8))) ?? .zero
-            let alts = (try? decoder.decode([FoodAlternative].self, from: Data(row.string(at: 12).utf8))) ?? []
-            return MealItem(
+            let persistedComputed = try? decoder.decode(NutrientProfile.self, from: Data(row.string(at: 7).utf8))
+            let alts = (try? decoder.decode([FoodAlternative].self, from: Data(row.string(at: 13).utf8))) ?? []
+            var item = MealItem(
                 id: row.string(at: 0),
                 mealID: row.string(at: 1),
                 name: row.string(at: 2),
@@ -879,13 +933,17 @@ public final class AppDatabase: @unchecked Sendable {
                 unit: row.string(at: 4),
                 gramsEquivalent: row.double(at: 5),
                 per100g: per100g,
-                hasMicronutrientData: row.bool(at: 7),
-                sourceType: NutritionSourceType(rawValue: row.string(at: 8)) ?? .aiEstimate,
-                sourceRef: row.optionalString(at: 9),
-                confidence: ConfidenceLevel(rawValue: row.string(at: 10)) ?? .medium,
-                assumptionNote: row.optionalString(at: 11),
+                hasMicronutrientData: row.bool(at: 8),
+                sourceType: NutritionSourceType(rawValue: row.string(at: 9)) ?? .aiEstimate,
+                sourceRef: row.optionalString(at: 10),
+                confidence: ConfidenceLevel(rawValue: row.string(at: 11)) ?? .medium,
+                assumptionNote: row.optionalString(at: 12),
                 alternatives: alts
             )
+            if let persistedComputed {
+                item.computedNutrition = persistedComputed
+            }
+            return item
         }
     }
 
@@ -910,22 +968,31 @@ public final class AppDatabase: @unchecked Sendable {
                     .double(Date().timeIntervalSince1970)
                 ]
             )
+            try recomputeWeightEMA()
+        }
+    }
 
-            // Recompute chronological 7-day EMA using configured smoothing factor
-            let chronological = try userDB.query(
-                "SELECT date_key, weight_kg FROM weight_logs ORDER BY date_key ASC;"
-            ) { ($0.string(at: 0), $0.double(at: 1)) }
+    public func deleteWeightLog(dateKey: String) throws {
+        try userDB.inTransaction {
+            try userDB.run("DELETE FROM weight_logs WHERE date_key = ?;", bindings: [.text(dateKey)])
+            try recomputeWeightEMA()
+        }
+    }
 
-            let alpha = AppConfig.Defaults.weightEMAAlpha
-            var runningEMA: Double?
-            for (dk, kg) in chronological {
-                let nextEMA = runningEMA.map { alpha * kg + (1.0 - alpha) * $0 } ?? kg
-                runningEMA = nextEMA
-                try userDB.run(
-                    "UPDATE weight_logs SET ema_7d_kg = ? WHERE date_key = ?;",
-                    bindings: [.double(nextEMA), .text(dk)]
-                )
-            }
+    private func recomputeWeightEMA() throws {
+        let chronological = try userDB.query(
+            "SELECT date_key, weight_kg FROM weight_logs ORDER BY date_key ASC;"
+        ) { ($0.string(at: 0), $0.double(at: 1)) }
+
+        let alpha = AppConfig.Defaults.weightEMAAlpha
+        var runningEMA: Double?
+        for (dk, kg) in chronological {
+            let nextEMA = runningEMA.map { alpha * kg + (1.0 - alpha) * $0 } ?? kg
+            runningEMA = nextEMA
+            try userDB.run(
+                "UPDATE weight_logs SET ema_7d_kg = ? WHERE date_key = ?;",
+                bindings: [.double(nextEMA), .text(dk)]
+            )
         }
     }
 
@@ -993,6 +1060,27 @@ public final class AppDatabase: @unchecked Sendable {
                 syncedAt: Date(timeIntervalSince1970: row.double(at: 5))
             )
         }.first
+    }
+
+    public func fetchDailyEnergy(fromDateKey startKey: String, toDateKey endKey: String) throws -> [DailyEnergyLog] {
+        try userDB.query(
+            """
+            SELECT date_key, steps, resting_kcal, active_kcal, source, synced_at
+            FROM daily_energy_logs
+            WHERE date_key >= ? AND date_key <= ?
+            ORDER BY date_key ASC;
+            """,
+            bindings: [.text(startKey), .text(endKey)]
+        ) { row in
+            DailyEnergyLog(
+                dateKey: row.string(at: 0),
+                steps: row.int(at: 1),
+                restingKcal: row.double(at: 2),
+                activeKcal: row.double(at: 3),
+                source: EnergySource(rawValue: row.string(at: 4)) ?? .estimated,
+                syncedAt: Date(timeIntervalSince1970: row.double(at: 5))
+            )
+        }
     }
 
     // MARK: - Vector Encoding & Accelerate Cosine Similarity
