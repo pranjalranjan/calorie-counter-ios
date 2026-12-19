@@ -877,4 +877,87 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertEqual(tea.computedNutrition.macros.kcal, 59.4, accuracy: 0.05)
         XCTAssertEqual(tea.computedNutrition.macros.fatG, 0.0, accuracy: 0.01)
     }
+
+    func testAnalyzeMealEmitsOrderedLiveProgressStages() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        let turn1 = GeminiGenerateResponse(
+            candidates: [
+                GeminiCandidate(
+                    content: GeminiContent(
+                        role: "model",
+                        parts: [
+                            GeminiPart(
+                                functionCall: GeminiFunctionCall(
+                                    name: GeminiMealAnalyzer.ToolName.searchLocalNutritionDB.rawValue,
+                                    args: ["query": .string("charitea red")]
+                                )
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+        let finalJSON = """
+        {
+          "mealSummary": "ChariTea Red",
+          "detectedContext": "packaged",
+          "components": [
+            {
+              "name": "ChariTea Red (Organic Rooibos Iced Tea)",
+              "matchedFoodId": "curated:charitea_red_330ml",
+              "quantity": 1,
+              "unit": "bottle",
+              "gramsEstimate": 330,
+              "confidence": "high",
+              "assumptionNote": "Standard 330 ml bottle.",
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let turn2 = GeminiGenerateResponse(
+            candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(finalJSON)]))]
+        )
+
+        let mockGemini = MockGeminiAPI(responses: [turn1, turn2])
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        final class ProgressRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var events: [MealAnalysisProgress] = []
+            func append(_ e: MealAnalysisProgress) {
+                lock.lock()
+                events.append(e)
+                lock.unlock()
+            }
+        }
+        let recorder = ProgressRecorder()
+
+        _ = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "charitea red bottle",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .packaged, countryCode: "CH"),
+                profile: UserProfile()
+            ),
+            onProgress: { recorder.append($0) }
+        )
+
+        let stages = recorder.events.map(\.stage)
+        XCTAssertEqual(stages.first, .preparingMemory)
+        XCTAssertTrue(stages.contains(.identifyingComponents))
+        XCTAssertTrue(stages.contains(.lookingUpNutrition))
+        XCTAssertEqual(stages.last, .calculatingNutrition)
+
+        let lookupEvent = try XCTUnwrap(recorder.events.first(where: { $0.stage == .lookingUpNutrition }))
+        XCTAssertEqual(lookupEvent.title, "Searching Indian & Swiss Nutrition DB")
+        XCTAssertEqual(lookupEvent.detail, "\"charitea red\"")
+    }
 }
