@@ -21,6 +21,11 @@ struct MealCaptureView: View {
 
     @State private var quickStaples: [PersonalStaple] = []
     @State private var isAnalyzing = false
+    @State private var analysisStartedAt: Date = Date()
+    @State private var analysisProgress: MealAnalysisProgress?
+    @State private var recentActivity: [String] = []
+    @State private var analysisTask: Task<Void, Never>?
+    @State private var activeAnalysisID: UUID?
     @State private var analysisError: String?
     @State private var lastSaveBanner: String?
 
@@ -335,16 +340,17 @@ struct MealCaptureView: View {
                 && !isAnalyzing
 
             Button {
-                Task { await analyzeMeal() }
+                startAnalysis()
             } label: {
                 HStack(spacing: 8) {
                     if isAnalyzing {
                         ProgressView()
                             .tint(.white)
-                        Text("Analyzing with \(container.userProfile.geminiModel.rawValue)...")
+                        Text("Analyzing Food...")
+                            .fontWeight(.semibold)
                     } else {
                         Image(systemName: "sparkles")
-                        Text("Analyze Meal with Gemini")
+                        Text("Analyze Food")
                             .fontWeight(.semibold)
                     }
                 }
@@ -353,6 +359,16 @@ struct MealCaptureView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(!canAnalyze)
+
+            if isAnalyzing {
+                MealAnalysisProgressCard(
+                    startedAt: analysisStartedAt,
+                    progress: analysisProgress,
+                    recentActivity: recentActivity,
+                    onCancel: { cancelAnalysis() }
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
 
             HStack {
                 Text("\(container.userProfile.geminiModel.rawValue) • \(container.userProfile.thinkingLevel.displayName) • \(container.userProfile.dietType.displayName)")
@@ -370,6 +386,7 @@ struct MealCaptureView: View {
                     .padding(.vertical, 9)
             }
             .buttonStyle(.bordered)
+            .disabled(isAnalyzing)
 
             if let analysisError {
                 Text(analysisError)
@@ -381,6 +398,7 @@ struct MealCaptureView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: isAnalyzing)
     }
 
     // MARK: - Quick-Log Personal Staples
@@ -479,29 +497,86 @@ struct MealCaptureView: View {
         locationContext = resolved
     }
 
-    private func analyzeMeal() async {
+    private func startAnalysis() {
+        analysisTask?.cancel()
+        let runID = UUID()
+        activeAnalysisID = runID
         isAnalyzing = true
+        analysisStartedAt = Date()
+        analysisProgress = MealAnalysisProgress(
+            stage: .preparingMemory,
+            title: "Starting food analysis...",
+            detail: rawImageData != nil ? "Preparing photo & reading context" : "Loading your preferences"
+        )
+        recentActivity = []
         analysisError = nil
         lastSaveBanner = nil
-        defer { isAnalyzing = false }
 
-        do {
-            let draft = try await container.mealAnalyzer.analyzeMeal(
-                MealAnalysisRequest(
-                    inputText: inputText,
-                    rawImageData: rawImageData,
-                    locationContext: locationContext,
-                    profile: container.userProfile
+        let capturedText = inputText
+        let capturedPhoto = rawImageData
+        let capturedLocation = locationContext
+        let capturedProfile = container.userProfile
+
+        analysisTask = Task {
+            defer {
+                Task { @MainActor in
+                    guard activeAnalysisID == runID else { return }
+                    isAnalyzing = false
+                    analysisProgress = nil
+                    analysisTask = nil
+                }
+            }
+
+            do {
+                let draft = try await container.mealAnalyzer.analyzeMeal(
+                    MealAnalysisRequest(
+                        inputText: capturedText,
+                        rawImageData: capturedPhoto,
+                        locationContext: capturedLocation,
+                        profile: capturedProfile
+                    ),
+                    onProgress: { update in
+                        Task { @MainActor in
+                            guard activeAnalysisID == runID else { return }
+                            analysisProgress = update
+                            if update.stage == .lookingUpNutrition {
+                                let entry = update.detail.map { "\(update.title): \($0)" } ?? update.title
+                                if recentActivity.last != entry {
+                                    recentActivity.append(entry)
+                                    if recentActivity.count > 4 {
+                                        recentActivity.removeFirst(recentActivity.count - 4)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 )
-            )
-            activeReviewSession = ReviewSession(
-                draft: draft,
-                inputText: inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : inputText,
-                rawImageData: rawImageData
-            )
-        } catch {
-            analysisError = error.localizedDescription
+
+                await MainActor.run {
+                    guard activeAnalysisID == runID else { return }
+                    activeReviewSession = ReviewSession(
+                        draft: draft,
+                        inputText: capturedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : capturedText,
+                        rawImageData: capturedPhoto
+                    )
+                }
+            } catch is CancellationError {
+                // User cancelled intentionally — keep UI clean without an error banner
+            } catch {
+                await MainActor.run {
+                    guard activeAnalysisID == runID else { return }
+                    analysisError = error.localizedDescription
+                }
+            }
         }
+    }
+
+    private func cancelAnalysis() {
+        activeAnalysisID = nil
+        analysisTask?.cancel()
+        analysisTask = nil
+        isAnalyzing = false
+        analysisProgress = nil
     }
 
     private func openManualReview(with food: ReferenceFoodItem) {
@@ -572,5 +647,137 @@ struct MealCaptureView: View {
             items: [item]
         )
         activeReviewSession = ReviewSession(draft: draft, inputText: staple.canonicalName, rawImageData: nil)
+    }
+}
+
+/// Interactive live progress card displayed while `GeminiMealAnalyzer` runs multi-turn reasoning
+/// and nutrition database lookups, combining a ticking elapsed timer, pulsing indicator,
+/// 4-stage pipeline stepper, real-time tool query feed, and a Cancel button.
+private struct MealAnalysisProgressCard: View {
+    let startedAt: Date
+    let progress: MealAnalysisProgress?
+    let recentActivity: [String]
+    let onCancel: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 0.5)) { timeline in
+            let elapsedSeconds = max(0, Int(timeline.date.timeIntervalSince(startedAt)))
+            let tick = max(0, Int(timeline.date.timeIntervalSince(startedAt) * 2))
+            let activeStage = progress?.stage ?? .preparingMemory
+
+            VStack(alignment: .leading, spacing: 12) {
+                // Header: pulsing icon + active headline + live elapsed timer + cancel
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.title3)
+                        .foregroundStyle(Color.accentColor)
+                        .symbolEffect(.pulse, isActive: true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(progress?.title ?? "Analyzing your food...")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                        if let detail = progress?.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+
+                    Spacer()
+
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("\(elapsedSeconds)s")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.14))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(Capsule())
+
+                        Button("Cancel", role: .cancel, action: onCancel)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+
+                // Animated pulse dots bar so activity is unmistakably live every 0.5s
+                HStack(spacing: 6) {
+                    ForEach(0..<4, id: \.self) { idx in
+                        let isLit = (tick % 4) == idx
+                        Capsule()
+                            .fill(isLit ? Color.accentColor : Color.accentColor.opacity(0.22))
+                            .frame(height: 4)
+                            .animation(.easeInOut(duration: 0.35), value: tick)
+                    }
+                }
+
+                // 4-step pipeline checklist
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(MealAnalysisStage.allCases, id: \.self) { stage in
+                        stageRow(stage: stage, activeStage: activeStage)
+                    }
+                }
+
+                // Live nutrition lookup feed
+                if !recentActivity.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Live Lookups")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
+                        ForEach(Array(recentActivity.enumerated()), id: \.offset) { idx, entry in
+                            HStack(spacing: 6) {
+                                Image(systemName: idx == recentActivity.count - 1 ? "magnifyingglass" : "checkmark")
+                                    .font(.caption2)
+                                    .foregroundStyle(idx == recentActivity.count - 1 ? Color.accentColor : Color.green)
+                                Text(entry)
+                                    .font(.caption2)
+                                    .foregroundStyle(idx == recentActivity.count - 1 ? Color.primary : Color.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.accentColor.opacity(0.28), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    @ViewBuilder
+    private func stageRow(stage: MealAnalysisStage, activeStage: MealAnalysisStage) -> some View {
+        let isCompleted = stage.stepIndex < activeStage.stepIndex
+        let isCurrent = stage.stepIndex == activeStage.stepIndex
+
+        HStack(spacing: 8) {
+            if isCompleted {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Color.green)
+                    .frame(width: 16, height: 16)
+            } else if isCurrent {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 16, height: 16)
+            } else {
+                Image(systemName: "circle")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary.opacity(0.45))
+                    .frame(width: 16, height: 16)
+            }
+
+            Text(stage.shortLabel)
+                .font(.caption.weight(isCurrent ? .semibold : .regular))
+                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+
+            Spacer()
+        }
     }
 }

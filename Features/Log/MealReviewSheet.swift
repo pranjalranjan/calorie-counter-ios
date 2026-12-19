@@ -16,6 +16,7 @@ struct MealReviewSheet: View {
     @State private var pinnedItemIDs: Set<String> = []
     @State private var quickFixText: String = ""
     @State private var isRefining = false
+    @State private var refineStatusText: String = "Applying quick-fix..."
     @State private var refineError: String?
     @State private var saveError: String?
     @State private var showMicronutrients = false
@@ -197,6 +198,17 @@ struct MealReviewSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(quickFixText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRefining)
+            }
+
+            if isRefining {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(refineStatusText)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
+                .padding(.vertical, 2)
             }
 
             if let refineError {
@@ -530,6 +542,7 @@ struct MealReviewSheet: View {
         let instruction = quickFixText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty else { return }
         isRefining = true
+        refineStatusText = "Applying quick-fix..."
         refineError = nil
         defer { isRefining = false }
 
@@ -537,12 +550,23 @@ struct MealReviewSheet: View {
             let refined = try await container.mealAnalyzer.refineDraft(
                 draft,
                 instruction: instruction,
-                profile: container.userProfile
+                profile: container.userProfile,
+                onProgress: { update in
+                    Task { @MainActor in
+                        if let detail = update.detail, !detail.isEmpty {
+                            refineStatusText = "\(update.title) (\(detail))"
+                        } else {
+                            refineStatusText = update.title
+                        }
+                    }
+                }
             )
             draft = refined
             quickFixText = ""
         } catch {
-            refineError = error.localizedDescription
+            if !(error is CancellationError) {
+                refineError = error.localizedDescription
+            }
         }
     }
 

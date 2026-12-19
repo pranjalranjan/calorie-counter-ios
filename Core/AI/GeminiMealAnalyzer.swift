@@ -14,6 +14,43 @@ public enum MealAnalyzerError: LocalizedError {
     }
 }
 
+public enum MealAnalysisStage: String, CaseIterable, Equatable, Sendable {
+    case preparingMemory
+    case identifyingComponents
+    case lookingUpNutrition
+    case calculatingNutrition
+
+    public var stepIndex: Int {
+        switch self {
+        case .preparingMemory: return 0
+        case .identifyingComponents: return 1
+        case .lookingUpNutrition: return 2
+        case .calculatingNutrition: return 3
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .preparingMemory: return "Personal Memory"
+        case .identifyingComponents: return "Ingredients & Portions"
+        case .lookingUpNutrition: return "Nutrition Databases"
+        case .calculatingNutrition: return "Macros & Guardrails"
+        }
+    }
+}
+
+public struct MealAnalysisProgress: Equatable, Sendable {
+    public let stage: MealAnalysisStage
+    public let title: String
+    public let detail: String?
+
+    public init(stage: MealAnalysisStage, title: String, detail: String? = nil) {
+        self.stage = stage
+        self.title = title
+        self.detail = detail
+    }
+}
+
 public struct MealAnalysisRequest: Sendable {
     public var inputText: String?
     public var rawImageData: Data?
@@ -45,6 +82,16 @@ public final class GeminiMealAnalyzer: Sendable {
         case searchOpenFoodFacts = "search_open_food_facts"
         case searchUSDA = "search_usda_fdc"
         case lookupWebNutrition = "lookup_web_nutrition"
+
+        var progressLabel: String {
+            switch self {
+            case .searchPersonalStaples: return "Checking Personal Staples"
+            case .searchLocalNutritionDB: return "Searching Indian & Swiss Nutrition DB"
+            case .searchOpenFoodFacts: return "Searching Open Food Facts"
+            case .searchUSDA: return "Checking USDA FoodData Central"
+            case .lookupWebNutrition: return "Verifying nutrition on the web"
+            }
+        }
     }
 
     private let database: AppDatabase
@@ -67,13 +114,27 @@ public final class GeminiMealAnalyzer: Sendable {
         self.photoStore = photoStore
     }
 
-    public func analyzeMeal(_ request: MealAnalysisRequest) async throws -> MealDraft {
+    public func analyzeMeal(
+        _ request: MealAnalysisRequest,
+        onProgress: (@Sendable (MealAnalysisProgress) -> Void)? = nil
+    ) async throws -> MealDraft {
         let trimmedText = request.inputText?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasText = (trimmedText?.isEmpty == false)
         let preparedJPEG = request.rawImageData.flatMap { PhotoMetadataExtractor.prepareJPEG(from: $0) }
         guard hasText || preparedJPEG != nil else {
             throw MealAnalyzerError.emptyInput
         }
+
+        try Task.checkCancellation()
+        onProgress?(
+            MealAnalysisProgress(
+                stage: .preparingMemory,
+                title: "Checking your meal memory & staples...",
+                detail: preparedJPEG != nil
+                    ? "Matching photo against past confirmed meals"
+                    : "Loading personal staples & learned rules"
+            )
+        )
 
         // 1. Retrieve personal memory (correction rules, top staples, and multimodal visual/text similar meals)
         let correctionRules = (try? database.fetchCorrectionRules(limit: AppConfig.Agent.maxCorrectionRulesInPrompt)) ?? []
@@ -84,6 +145,8 @@ public final class GeminiMealAnalyzer: Sendable {
             imageJPEGData: preparedJPEG,
             outputDimensionality: AppConfig.Defaults.embeddingDimensions
         )
+
+        try Task.checkCancellation()
 
         let similarMeals: [SimilarMealMatch]
         if let embedding, !embedding.isEmpty {
@@ -145,6 +208,28 @@ public final class GeminiMealAnalyzer: Sendable {
         var finalRawText: String?
 
         for round in 0..<AppConfig.Agent.maxToolCallRounds {
+            try Task.checkCancellation()
+            if round == 0 {
+                let memoryHint = similarMeals.isEmpty
+                    ? "Reasoning about portions for \(request.locationContext.mealContext.displayName)"
+                    : "Anchored with \(similarMeals.count) similar past meal\(similarMeals.count == 1 ? "" : "s")"
+                onProgress?(
+                    MealAnalysisProgress(
+                        stage: .identifyingComponents,
+                        title: "Identifying ingredients & portions...",
+                        detail: memoryHint
+                    )
+                )
+            } else {
+                onProgress?(
+                    MealAnalysisProgress(
+                        stage: .identifyingComponents,
+                        title: "Reviewing verified nutrition matches...",
+                        detail: "\(resolvedCatalog.count) database record\(resolvedCatalog.count == 1 ? "" : "s") gathered"
+                    )
+                )
+            }
+
             let allowTools = (round < AppConfig.Agent.maxToolCallRounds - 1)
             let response = try await gemini.generateContent(
                 model: model,
@@ -157,6 +242,7 @@ public final class GeminiMealAnalyzer: Sendable {
                 )
             )
 
+            try Task.checkCancellation()
             let functionCalls = response.firstFunctionCalls
             if !functionCalls.isEmpty && allowTools {
                 // Preserve full model turn (including thoughtSignature) per Gemini 3/4 tool-calling spec
@@ -166,6 +252,17 @@ public final class GeminiMealAnalyzer: Sendable {
 
                 var responseParts: [GeminiPart] = []
                 for call in functionCalls {
+                    try Task.checkCancellation()
+                    let queryHint = call.args?["query"]?.stringValue ?? ""
+                    let toolTitle = ToolName(rawValue: call.name)?.progressLabel ?? "Looking up nutrition data"
+                    onProgress?(
+                        MealAnalysisProgress(
+                            stage: .lookingUpNutrition,
+                            title: toolTitle,
+                            detail: queryHint.isEmpty ? nil : "\"\(queryHint)\""
+                        )
+                    )
+
                     let (payload, items, traceEntry) = await executeToolCall(
                         call,
                         defaultCountry: request.locationContext.countryCode,
@@ -192,6 +289,15 @@ public final class GeminiMealAnalyzer: Sendable {
                 break
             }
         }
+
+        try Task.checkCancellation()
+        onProgress?(
+            MealAnalysisProgress(
+                stage: .calculatingNutrition,
+                title: "Calculating exact calories & macros...",
+                detail: "Applying vegetarian guardrails & dishware math"
+            )
+        )
 
         guard let rawText = finalRawText, !rawText.isEmpty else {
             throw MealAnalyzerError.invalidAnalysisPayload("Model returned no final meal JSON.")
@@ -240,12 +346,22 @@ public final class GeminiMealAnalyzer: Sendable {
     public func refineDraft(
         _ currentDraft: MealDraft,
         instruction: String,
-        profile: UserProfile
+        profile: UserProfile,
+        onProgress: (@Sendable (MealAnalysisProgress) -> Void)? = nil
     ) async throws -> MealDraft {
         let trimmed = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw MealAnalyzerError.emptyInput
         }
+
+        try Task.checkCancellation()
+        onProgress?(
+            MealAnalysisProgress(
+                stage: .identifyingComponents,
+                title: "Applying your quick-fix changes...",
+                detail: "\"\(trimmed)\""
+            )
+        )
 
         let correctionRules = (try? database.fetchCorrectionRules(limit: AppConfig.Agent.maxCorrectionRulesInPrompt)) ?? []
         let topStaples = (try? database.searchPersonalStaples(query: nil, limit: AppConfig.Agent.maxStaplesInPrompt)) ?? []
@@ -310,6 +426,7 @@ public final class GeminiMealAnalyzer: Sendable {
         var finalRawText: String?
 
         for round in 0..<AppConfig.Agent.maxToolCallRounds {
+            try Task.checkCancellation()
             let allowTools = (round < AppConfig.Agent.maxToolCallRounds - 1)
             let response = try await gemini.generateContent(
                 model: model,
@@ -322,6 +439,7 @@ public final class GeminiMealAnalyzer: Sendable {
                 )
             )
 
+            try Task.checkCancellation()
             let functionCalls = response.firstFunctionCalls
             if !functionCalls.isEmpty && allowTools {
                 if let modelContent = response.candidates?.first?.content {
@@ -329,6 +447,16 @@ public final class GeminiMealAnalyzer: Sendable {
                 }
                 var responseParts: [GeminiPart] = []
                 for call in functionCalls {
+                    try Task.checkCancellation()
+                    let queryHint = call.args?["query"]?.stringValue ?? ""
+                    let toolTitle = ToolName(rawValue: call.name)?.progressLabel ?? "Looking up nutrition data"
+                    onProgress?(
+                        MealAnalysisProgress(
+                            stage: .lookingUpNutrition,
+                            title: toolTitle,
+                            detail: queryHint.isEmpty ? nil : "\"\(queryHint)\""
+                        )
+                    )
                     let (payload, items, traceEntry) = await executeToolCall(
                         call,
                         defaultCountry: currentDraft.locationCountry,
@@ -355,6 +483,15 @@ public final class GeminiMealAnalyzer: Sendable {
                 break
             }
         }
+
+        try Task.checkCancellation()
+        onProgress?(
+            MealAnalysisProgress(
+                stage: .calculatingNutrition,
+                title: "Updating calories & macros...",
+                detail: nil
+            )
+        )
 
         guard let rawText = finalRawText, !rawText.isEmpty else {
             throw MealAnalyzerError.invalidAnalysisPayload("Model returned no refined meal JSON.")
