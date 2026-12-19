@@ -113,6 +113,138 @@ public enum Prompts {
         """
     }
 
+    // MARK: - Multimodal Meal Analysis Agent (Phase 2)
+
+    public static func mealAnalysisSystemInstruction(
+        profile: UserProfile,
+        correctionRules: [CorrectionRule],
+        topStaples: [PersonalStaple]
+    ) -> String {
+        var sections: [String] = []
+
+        sections.append("""
+        You are an expert personal nutrition analyst operating inside a grounded iOS calorie tracker.
+        Your job is to visually/textually decompose the user's meal into realistic individual food components,
+        look up REAL verified nutrition data using your tools (NEVER fabricate nutrition facts when a tool can verify them),
+        and estimate realistic portions using scale cues, packaging sizes, and user context.
+        """)
+
+        sections.append(dietaryGuardrailDirective(for: profile.dietType))
+
+        sections.append("""
+        USER BASELINE & DISHWARE CALIBRATION:
+        - Default country/market: \(profile.defaultCountry)
+        - Primary cuisines: \(profile.primaryCuisines.joined(separator: ", "))
+        - Calibrated home dishware: 1 katori ≈ \(Int(profile.dishwareCalibration.katoriMl)) ml, \
+        standard dinner plate ≈ \(Int(profile.dishwareCalibration.plateDiameterCm)) cm diameter, \
+        1 homemade roti/phulka ≈ \(Int(profile.dishwareCalibration.rotiDefaultGrams)) g.
+        """)
+
+        if !correctionRules.isEmpty {
+            let formattedRules = correctionRules.prefix(AppConfig.Agent.maxCorrectionRulesInPrompt).map { rule in
+                "- Previously you guessed \"\(rule.aiGuessedLabel)\" in \(rule.mealContext.displayName), " +
+                "and the user corrected it to \"\(rule.userCorrectedLabel)\" (\(rule.occurrenceCount)x)."
+            }.joined(separator: "\n")
+            sections.append("""
+            LEARNED PERSONAL CORRECTIONS (HIGH PRIORITY — RESPECT THESE DISAMBIGUATIONS):
+            \(formattedRules)
+            """)
+        }
+
+        if !topStaples.isEmpty {
+            let formattedStaples = topStaples.prefix(AppConfig.Agent.maxStaplesInPrompt).map { s in
+                let brandPrefix = s.brand.map { "\($0) " } ?? ""
+                return "- \(brandPrefix)\(s.canonicalName) (usual: \(Int(s.defaultGrams.rounded())) g / \(s.defaultUnit), " +
+                    "\(Int(s.per100g.macros.kcal.rounded())) kcal/100g, context: \(s.usualContext.displayName))"
+            }.joined(separator: "\n")
+            sections.append("""
+            USER'S FREQUENT PERSONAL STAPLES:
+            \(formattedStaples)
+            """)
+        }
+
+        sections.append("""
+        MANDATORY TOOL & ACCURACY WORKFLOW:
+        1. Identify every distinct food/drink component (include visible or strongly implied cooking oil/ghee/sauces when relevant, without double-counting if the matched cooked recipe already includes oil).
+        2. For EVERY component, call the appropriate nutrition lookup tool BEFORE producing your final JSON:
+           - First check `search_personal_staples` if the item matches a recurring food or brand.
+           - For packaged drinks/snacks/retail products (e.g., ChariTea Red, Planted, Migros/Coop items): call `search_open_food_facts` first; if missing or incomplete, call `lookup_web_nutrition`.
+           - For Indian dishes, Swiss foods, or everyday staples: call `search_local_nutrition_db` (searches INDB + Swiss FSVO + curated staples).
+           - For generic raw whole ingredients not found locally: call `search_usda_fdc` or `lookup_web_nutrition`.
+        3. Reference the exact `id` returned by your tool calls in `matchedFoodId` so the app calculates exact macros and micronutrients deterministically from verified data.
+        4. Portion realism:
+           - For packaged items without explicit size in text (e.g., "ChariTea red bottle"), use the standard retail container size returned by the tool (e.g., 330 ml bottle) and clearly note the assumption.
+           - For Indian food made in \(profile.defaultCountry) vs. India: account for local dairy fat %, oils, and restaurant richness (European Indian restaurants typically use more cream/butter/oil than home-cooked Indian food).
+           - For `office_cafeteria`: expect standardized cafeteria plates/bowls and recurring vegetarian specials.
+        5. Always provide 2-3 realistic vegetarian runner-up `alternatives` for any visually ambiguous component (e.g. pea protein chunks vs. soya chunks vs. paneer), never meat/fish.
+        6. When all tool lookups are complete, return ONLY a compact JSON object (no markdown fences) matching this exact schema:
+        {
+          "mealSummary": "Short human-friendly title for the meal",
+          "detectedContext": "home_cooked | office_cafeteria | restaurant | packaged",
+          "components": [
+            {
+              "name": "Component display name",
+              "matchedFoodId": "exact id from tool result, or null only if no tool match existed",
+              "quantity": 1,
+              "unit": "bottle | katori | roti | scoop | piece | pack | bowl | g | ml | tbsp | tsp",
+              "gramsEstimate": 330,
+              "confidence": "high | medium | low",
+              "assumptionNote": "Short transparent note on portion/oil/size assumption",
+              "fallbackPer100g": {
+                "kcal": 0, "proteinG": 0, "carbsG": 0, "fatG": 0, "fiberG": 0, "sugarG": 0, "saturatedFatG": 0
+              },
+              "alternatives": [
+                { "name": "Alternative vegetarian candidate", "probability": 0.15, "matchedFoodId": "optional tool id or null" }
+              ]
+            }
+          ]
+        }
+        """)
+
+        return sections.joined(separator: "\n\n")
+    }
+
+    public static func mealAnalysisUserPrompt(
+        inputText: String?,
+        mealContext: MealContext,
+        countryCode: String,
+        venueName: String?,
+        similarPastMeals: [SimilarMealMatch]
+    ) -> String {
+        var lines: [String] = []
+        lines.append("MEAL CONTEXT:")
+        lines.append("- Setting: \(mealContext.displayName) (\(mealContext.rawValue))")
+        lines.append("- Detected Country/Market: \(countryCode.uppercased())")
+        if let venueName, !venueName.isEmpty {
+            lines.append("- Detected Venue/Place: \(venueName)")
+        }
+
+        if let text = inputText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            lines.append("\nUSER DESCRIPTION:\n\"\(text)\"")
+        } else {
+            lines.append("\nUSER DESCRIPTION:\n(Photo only — no text description provided.)")
+        }
+
+        if !similarPastMeals.isEmpty {
+            lines.append("\nRECENT SIMILAR CONFIRMED MEALS FROM THIS USER'S MEMORY (pay strong attention to avoid misclassifying recurring foods):")
+            for (idx, match) in similarPastMeals.enumerated() {
+                let pct = Int((match.similarity * 100).rounded())
+                let itemsSummary = match.meal.items.map { item in
+                    "\(item.name) (\(Int(item.gramsEquivalent.rounded())) g, \(Int(item.computedNutrition.macros.kcal.rounded())) kcal)"
+                }.joined(separator: "; ")
+                let textHint = match.meal.inputText ?? "(no text)"
+                lines.append(
+                    "  \(idx + 1). [\(match.meal.dateKey), \(match.meal.mealContext.displayName), similarity \(pct)%] " +
+                    "Input: \"\(textHint)\" -> Confirmed: \(itemsSummary.isEmpty ? "empty" : itemsSummary)"
+                )
+            }
+            lines.append("Reference photos of the top matching past meal(s), if attached before the new photo, are explicitly labeled above them.")
+        }
+
+        lines.append("\nDecompose this meal, call nutrition lookup tools for each component, and return the final JSON object.")
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: - Connectivity Check
 
     public static let connectionTestPrompt = "Reply with exactly: OK"

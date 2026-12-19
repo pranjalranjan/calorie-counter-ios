@@ -118,4 +118,40 @@ public enum AppConfig {
         public static let usdaSearchEndpoint = "https://api.nal.usda.gov/fdc/v1/foods/search"
         public static let usdaFallbackKey = "DEMO_KEY"
     }
+
+    public enum Location {
+        public static let defaultHomeRadiusMeters: Double = 100
+        public static let defaultOfficeRadiusMeters: Double = 150
+        public static let poiSearchRadiusMeters: Double = 120
+        public static let gpsTimeoutSeconds: TimeInterval = 6
+    }
+
+    public enum Media {
+        public static let uploadMaxDimensionPx: Double = 1024
+        public static let uploadJPEGQuality: Double = 0.78
+        public static let thumbnailMaxDimensionPx: Double = 320
+        public static let thumbnailJPEGQuality: Double = 0.68
+    }
+
+    public enum Agent {
+        public static let maxToolCallRounds: Int = 5
+        public static let maxSimilarMealsToRetrieve: Int = 3
+        public static let maxVisualReferenceThumbnails: Int = 2
+        public static let visualReferenceMinSimilarity: Float = 0.78
+        public static let maxCorrectionRulesInPrompt: Int = 20
+        public static let maxStaplesInPrompt: Int = 15
+        public static let analysisTemperature: Double = 0.15
+    }
+
+    public enum NutritionMath {
+        public static let kcalPerGramFat: Double = 9.0
+        public static let lightOilFatReductionFraction: Double = 0.15
+        /// Typical additional cooking fat for rich/European-restaurant curries (+4 g fat per 100 g cooked dish = +10 g per 250 g bowl).
+        public static let richOilExtraFatPer100g: Double = 4.0
+        public static let maxSaneKcalPer100g: Double = 950.0
+        public static let maxSaneMacroSumPer100g: Double = 105.0
+        public static let atwaterSanityMinKcal: Double = 40.0
+        public static let atwaterMinRatio: Double = 0.6
+        public static let atwaterMaxRatio: Double = 1.5
+    }
 }

@@ -103,6 +103,12 @@ struct ProfileView: View {
                             Text(level.displayName).tag(level)
                         }
                     }
+
+                    NavigationLink {
+                        SavedPlacesView()
+                    } label: {
+                        Label("Saved Places (Home & Office)", systemImage: "mappin.and.ellipse")
+                    }
                 }
 
                 Section("BMR & Daily Deficit Targets") {
