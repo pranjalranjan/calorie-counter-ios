@@ -8,7 +8,7 @@ A **Native iOS (SwiftUI), 100% on-device** personal AI calorie counter designed 
    - All personal logs, photos, weights, saved places, staples, correction rules, and embeddings live in local SQLite on the iPhone.
    - API keys live exclusively in the iOS Keychain.
 2. **Gemini Reasons; Deterministic Code & Databases Calculate**:
-   - `gemini-4-hydrogen` handles multimodal visual decomposition, packaging OCR, scale estimation, and tool orchestration.
+   - `gemini-helium` handles multimodal visual decomposition, packaging OCR, scale estimation, and tool orchestration.
    - All calories, macros, and micronutrients are calculated deterministically from verified per-100g / per-unit nutrition data.
 3. **Cascading Grounded Nutrition Lookup**:
    - **Tier 0**: Personal Staples & Confirmed Meals

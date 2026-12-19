@@ -2,13 +2,17 @@
 // NEVER commit Config/Local.xcconfig or put API keys in .xcconfig files.
 //
 // API keys (Gemini, optional USDA FDC) are entered directly inside the iOS app's
-// Profile & Settings screen and stored exclusively in the iOS Keychain.
+// Profile -> API Keys screen and stored exclusively in the iOS Keychain.
+//
+// What is DEVELOPMENT_TEAM?
+// In Xcode, "Development Team" simply means YOUR OWN personal Apple ID signing identity
+// (a 10-character ID Apple assigns to every free or paid Apple Developer account) used to
+// sign builds for your physical iPhone. You do NOT need to set it here — leave these lines
+// commented out and simply pick your own Apple ID ("Personal Team") in Xcode's
+// Signing & Capabilities tab (or skip signing altogether when running in iOS Simulator).
 
-// Your Apple Developer Team ID (from Xcode -> Settings -> Accounts, or leave blank for Personal Team in Xcode UI)
-DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+// DEVELOPMENT_TEAM = YOUR_PERSONAL_APPLE_TEAM_ID
+// APP_BUNDLE_IDENTIFIER = com.yourname.caloriecounter
 
-// Unique reverse-DNS bundle identifier for your personal install
-PRODUCT_BUNDLE_IDENTIFIER = com.yourname.caloriecounter
-
-// Optional: set to HEALTHKIT_ENABLED only if signing with a paid Apple Developer Program membership
+// Optional: uncomment only when signing with a paid Apple Developer Program membership
 // SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) HEALTHKIT_ENABLED
