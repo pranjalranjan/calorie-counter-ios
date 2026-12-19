@@ -151,8 +151,8 @@ public final class ReportsAnalyticsEngine: Sendable {
             }
 
             let dayMeals = mealsByDay[dk] ?? []
-            let dayMacros = dayMeals.reduce(.zero) { $0 + $1.totalMacros }
-            let dayMicros = dayMeals.reduce(.empty) { $0.adding($1.totalMicros) }
+            let dayMacros = dayMeals.reduce(MacroNutrients.zero) { $0 + $1.totalMacros }
+            let dayMicros = dayMeals.reduce(MicroNutrients.empty) { $0.adding($1.totalMicros) }
             let totalItems = dayMeals.reduce(0) { $0 + $1.items.count }
             let itemsWithMicros = dayMeals.reduce(0) { acc, meal in
                 acc + meal.items.filter(\.hasMicronutrientData).count

@@ -151,7 +151,7 @@ struct TodayView: View {
                         Spacer()
                         Text("\(Int(abs(remainingBudget).rounded())) kcal")
                             .font(.subheadline.bold())
-                            .foregroundStyle(remainingBudget >= 0 ? .primary : .orange)
+                            .foregroundStyle(remainingBudget >= 0 ? Color.primary : Color.orange)
                     }
 
                     HStack {
@@ -170,7 +170,7 @@ struct TodayView: View {
                         Spacer()
                         Text(netDeficit >= 0 ? "-\(Int(netDeficit.rounded())) kcal deficit" : "+\(Int(abs(netDeficit).rounded())) kcal surplus")
                             .font(.caption.bold())
-                            .foregroundStyle(netDeficit >= 0 ? .green : .orange)
+                            .foregroundStyle(netDeficit >= 0 ? Color.green : Color.orange)
                     }
                 }
             }
@@ -247,7 +247,7 @@ struct TodayView: View {
                                 let pct = Int((row.percentOfTarget ?? 0).rounded())
                                 Text(String(format: "%.1f / %.0f %@ (%d%%)", val, row.target, row.unit, pct))
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(row.isAlert ? .orange : .secondary)
+                                    .foregroundStyle(row.isAlert ? Color.orange : Color.secondary)
                             } else {
                                 Text("—")
                                     .font(.caption)

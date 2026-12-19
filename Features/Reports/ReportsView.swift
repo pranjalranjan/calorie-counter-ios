@@ -164,21 +164,7 @@ struct ReportsView: View {
         return Section {
             LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(days) { day in
-                    VStack(spacing: 2) {
-                        Text("\(day.dayNumber)")
-                            .font(.caption2.bold())
-                            .foregroundStyle(day.status == .noData ? .secondary : .white)
-                        if let deficit = day.deficitKcal {
-                            Text(deficit >= 0 ? "-\(Int(deficit.rounded()))" : "+\(Int(abs(deficit).rounded()))")
-                                .font(.system(size: 8, weight: .medium, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.9))
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .background(heatmapColor(for: day.status))
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    heatmapTile(day)
                 }
             }
             .padding(.vertical, 4)
@@ -194,6 +180,25 @@ struct ReportsView: View {
         } header: {
             Text("28-Day Calorie Deficit Calendar")
         }
+    }
+
+    private func heatmapTile(_ day: CalendarHeatmapDay) -> some View {
+        let textColor: Color = (day.status == .noData) ? .secondary : .white
+        return VStack(spacing: 2) {
+            Text("\(day.dayNumber)")
+                .font(.caption2.bold())
+                .foregroundStyle(textColor)
+            if let deficit = day.deficitKcal {
+                Text(deficit >= 0 ? "-\(Int(deficit.rounded()))" : "+\(Int(abs(deficit).rounded()))")
+                    .font(.system(size: 8, weight: .medium, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 36)
+        .background(heatmapColor(for: day.status))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
     }
 
     private func contextBreakdownSection(_ rows: [ContextBreakdownRow]) -> some View {
