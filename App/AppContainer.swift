@@ -12,12 +12,14 @@ public final class AppContainer: ObservableObject {
     public let gemini: GeminiClient
     public let nutritionLookup: NutritionLookupService
     public let mealAnalyzer: GeminiMealAnalyzer
+    public let learningService: MealLearningService
 
     @Published public var userProfile: UserProfile
     @Published public var referenceStats: ReferenceDBStats?
     @Published public var hasGeminiKey: Bool
     @Published public var hasUSDAKey: Bool
     @Published public var startupError: String?
+    @Published public var mealDataVersion: Int = 0
 
     public init() {
         let keychain = KeychainService()
@@ -54,6 +56,10 @@ public final class AppContainer: ObservableObject {
             usda: usda,
             photoStore: self.photoStore
         )
+        self.learningService = MealLearningService(
+            database: db,
+            photoStore: self.photoStore
+        )
 
         self.userProfile = (try? db.loadUserProfile()) ?? UserProfile()
         self.referenceStats = db.referenceStats()
@@ -69,5 +75,9 @@ public final class AppContainer: ObservableObject {
     public func refreshKeychainState() {
         hasGeminiKey = keychain.hasKey(.geminiAPIKey)
         hasUSDAKey = keychain.hasKey(.usdaAPIKey)
+    }
+
+    public func notifyMealsChanged() {
+        mealDataVersion &+= 1
     }
 }

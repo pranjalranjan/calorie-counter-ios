@@ -19,7 +19,7 @@ struct RootTabView: View {
                 }
                 .tag(Tab.today)
 
-            NutritionExplorerView()
+            MealCaptureView(onGoToProfile: { selectedTab = .profile })
                 .tabItem {
                     Label("Log", systemImage: "plus.circle.fill")
                 }

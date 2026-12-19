@@ -134,9 +134,9 @@ public struct MealDraftItem: Identifiable, Equatable, Sendable {
         )
     }
 
-    public func toMealItem(mealID: String) -> MealItem {
+    public func toMealItem(mealID: String, itemID: String = UUID().uuidString) -> MealItem {
         var item = MealItem(
-            id: id,
+            id: itemID,
             mealID: mealID,
             name: name,
             quantity: quantity,
