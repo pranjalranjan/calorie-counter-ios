@@ -437,6 +437,15 @@ public final class GeminiMealAnalyzer: Sendable {
             || (matchedRecord?.category == .packagedFood)
             || (mealContext == .packaged)
 
+        let suggestedOilRichness: OilRichnessLevel = {
+            guard !isPackaged,
+                  let raw = dto.oilRichness?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let parsed = OilRichnessLevel(rawValue: raw) else {
+                return .normal
+            }
+            return parsed
+        }()
+
         return MealDraftItem(
             name: chosenName,
             matchedFoodID: matchedRecord?.id,
@@ -445,7 +454,7 @@ public final class GeminiMealAnalyzer: Sendable {
             gramsEquivalent: computedGrams,
             availableServings: availableServings,
             per100g: per100g,
-            oilRichness: .normal,
+            oilRichness: suggestedOilRichness,
             isCookedDish: !isPackaged,
             hasMicronutrientData: hasMicros,
             sourceType: sourceType,
@@ -568,6 +577,7 @@ private struct AnalyzedComponentDTO: Decodable {
     let quantity: Double?
     let unit: String?
     let gramsEstimate: Double?
+    let oilRichness: String?
     let confidence: String?
     let assumptionNote: String?
     let fallbackPer100g: FallbackMacrosDTO?

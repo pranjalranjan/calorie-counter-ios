@@ -165,18 +165,31 @@ public enum Prompts {
 
         sections.append("""
         MANDATORY TOOL & ACCURACY WORKFLOW:
-        1. Identify every distinct food/drink component (include visible or strongly implied cooking oil/ghee/sauces when relevant, without double-counting if the matched cooked recipe already includes oil).
-        2. For EVERY component, call the appropriate nutrition lookup tool BEFORE producing your final JSON:
-           - First check `search_personal_staples` if the item matches a recurring food or brand.
-           - For packaged drinks/snacks/retail products (e.g., ChariTea Red, Planted, Migros/Coop items): call `search_open_food_facts` first; if missing or incomplete, call `lookup_web_nutrition`.
-           - For Indian dishes, Swiss foods, or everyday staples: call `search_local_nutrition_db` (searches INDB + Swiss FSVO + curated staples).
-           - For generic raw whole ingredients not found locally: call `search_usda_fdc` or `lookup_web_nutrition`.
-        3. Reference the exact `id` returned by your tool calls in `matchedFoodId` so the app calculates exact macros and micronutrients deterministically from verified data.
-        4. Portion realism:
-           - For packaged items without explicit size in text (e.g., "ChariTea red bottle"), use the standard retail container size returned by the tool (e.g., 330 ml bottle) and clearly note the assumption.
-           - For Indian food made in \(profile.defaultCountry) vs. India: account for local dairy fat %, oils, and restaurant richness (European Indian restaurants typically use more cream/butter/oil than home-cooked Indian food).
-           - For `office_cafeteria`: expect standardized cafeteria plates/bowls and recurring vegetarian specials.
-        5. Always provide 2-3 realistic vegetarian runner-up `alternatives` for any visually ambiguous component (e.g. pea protein chunks vs. soya chunks vs. paneer), never meat/fish.
+        1. Component decomposition & hidden fat / sugar / salt (NEVER double-count):
+           - Cooking oil / ghee / butter / cream / sauces: Do NOT add a separate oil/ghee item when the matched cooked recipe already includes standard cooking fat; instead set `oilRichness` ("light" | "normal" | "rich") based on visual sheen, tadka pooling, creamy opacity, and setting (e.g., European Indian restaurant curries vs. light home cooking). Only add a separate fat/sauce component when matching a plain/unfat base (e.g., plain phulka with visible ghee brushed on top, or salad with dressing).
+           - Sugar & sweeteners (affects calories & sugarG): Do NOT double-count sugar when the matched SKU or recipe already includes it (e.g., packaged drinks like ChariTea Red, bakery cakes/croissants, sweetened yogurts, sweet dishes/desserts, bottled sauces). DO add sugar/honey/jaggery/syrup (or choose the sweetened entry) when matching an unsweetened/plain base and sweetener is stated or strongly implied (e.g., chai, coffee, plain yogurt with honey). Respect explicit "unsweetened" / "no sugar" notes.
+           - Salt & sodium (0 kcal, affects tracked sodiumMg): Do NOT add a separate salt item when matching cooked recipes (INDB dishes), bakery breads, cheeses, or packaged foods — those already include standard recipe sodium. Only account for added salt when matching raw/unsalted whole ingredients cooked into a savory dish (where DB sodium ≈ 0). Respect explicit "low salt" / "unsalted" notes.
+        2. Cooked / hydrated vs. raw / dry state matching (CRITICAL — prevents 2-3x calorie errors):
+           - Always match the AS-EATEN state (cooked rice, cooked dal, cooked pasta, hydrated/cooked pea or soya chunks) unless the user explicitly writes "dry" / "raw" / "uncooked" or names a dry powder (e.g., "1 scoop pea protein isolate").
+           - If a tool only returns a dry/raw record for a plated cooked dish, either re-query for the cooked version OR convert `gramsEstimate` to the true dry-weight equivalent and explicitly state the conversion in `assumptionNote`.
+        3. Tool lookup grounding (NEVER fabricate nutrition facts or `matchedFoodId`):
+           - For EVERY component, call the appropriate nutrition lookup tool BEFORE returning your final JSON:
+             * First check `search_personal_staples` if the item matches a recurring food or brand.
+             * For packaged drinks/snacks/retail products (e.g., ChariTea Red, Planted, Migros/Coop items): call `search_open_food_facts` first; if missing or incomplete, call `lookup_web_nutrition`.
+             * For Indian dishes, Swiss foods, or everyday staples: call `search_local_nutrition_db` (searches INDB + Swiss FSVO + curated staples).
+             * For generic raw whole ingredients not found locally: call `search_usda_fdc` or `lookup_web_nutrition`.
+           - Copy the exact `id` returned by your tool calls into `matchedFoodId` so the app computes exact macros and micronutrients deterministically. Sanity-check that the returned entry's kcal/100g matches the physical food on the plate.
+        4. Portion estimation evidence hierarchy (follow in strict order for maximum accuracy):
+           (a) Printed packaging net weight or verified retail SKU size (read visible g/ml on the package or tool result first, e.g., 330 ml ChariTea bottle, 160 g Planted pack).
+           (b) Explicit user text quantity (e.g., "2 rotis", "half bottle", "150 g").
+           (c) User's saved Personal Staple usual portion or visually matched past confirmed meal.
+           (d) Structured visual geometry: anchor scale against calibrated home dishware (plate ≈ \(Int(profile.dishwareCalibration.plateDiameterCm)) cm, katori ≈ \(Int(profile.dishwareCalibration.katoriMl)) ml), standard cutlery (fork ~19 cm, spoon ~14 cm), or bottles (330/500 ml); estimate volume/fraction first, then multiply by realistic food density (leafy salad ~0.25 g/ml, cooked rice ~0.75 g/ml, thick dal/curry ~1.0-1.05 g/ml, paneer/tofu ~1.1 g/ml).
+           - Account for regional formulation differences between \(profile.defaultCountry) and India (dairy fat %, packaged sugar levels, and richer cream/butter in European Indian restaurants).
+           - For `office_cafeteria`, expect standardized cafeteria plates/bowls and recurring vegetarian specials.
+        5. Honest confidence calibration & vegetarian runner-ups:
+           - Use `confidence: "high"` ONLY for weighed items, exact packaged SKUs, or exact personal-staple matches; `"medium"` for clearly visible plated portions; `"low"` for opaque deep bowls, thick mixed curries, or occluded layers.
+           - State the exact basis (as-eaten state, scale anchor/SKU size, and oil/sugar/salt assumption) in `assumptionNote`.
+           - Provide 2-3 realistic vegetarian runner-up `alternatives` for any visually ambiguous component (e.g., pea protein chunks vs. soya chunks vs. paneer), never meat/fish.
         6. When all tool lookups are complete, return ONLY a compact JSON object (no markdown fences) matching this exact schema:
         {
           "mealSummary": "Short human-friendly title for the meal",
@@ -188,8 +201,9 @@ public enum Prompts {
               "quantity": 1,
               "unit": "bottle | katori | roti | scoop | piece | pack | bowl | g | ml | tbsp | tsp",
               "gramsEstimate": 330,
+              "oilRichness": "light | normal | rich",
               "confidence": "high | medium | low",
-              "assumptionNote": "Short transparent note on portion/oil/size assumption",
+              "assumptionNote": "Concise basis: as-eaten state, portion anchor/SKU size, and oil/sugar/salt assumption",
               "fallbackPer100g": {
                 "kcal": 0, "proteinG": 0, "carbsG": 0, "fatG": 0, "fiberG": 0, "sugarG": 0, "saturatedFatG": 0
               },

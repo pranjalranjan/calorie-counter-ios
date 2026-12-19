@@ -126,6 +126,31 @@ struct ProfileView: View {
                     Stepper("Protein Target: \(Int(container.userProfile.dailyProteinTargetG.rounded())) g", value: profileBinding(\.dailyProteinTargetG), in: 40...250, step: 5)
                 }
 
+                Section {
+                    Stepper(
+                        "Katori Volume: \(Int(container.userProfile.dishwareCalibration.katoriMl.rounded())) ml",
+                        value: profileBinding(\.dishwareCalibration.katoriMl),
+                        in: 80...300,
+                        step: 10
+                    )
+                    Stepper(
+                        "Dinner Plate: \(Int(container.userProfile.dishwareCalibration.plateDiameterCm.rounded())) cm",
+                        value: profileBinding(\.dishwareCalibration.plateDiameterCm),
+                        in: 20...32,
+                        step: 1
+                    )
+                    Stepper(
+                        "Homemade Roti: \(Int(container.userProfile.dishwareCalibration.rotiDefaultGrams.rounded())) g",
+                        value: profileBinding(\.dishwareCalibration.rotiDefaultGrams),
+                        in: 25...60,
+                        step: 5
+                    )
+                } header: {
+                    Text("Home Dishware Calibration")
+                } footer: {
+                    Text("Calibrates Gemini's visual scale anchors and deterministic katori/roti gram conversions to your actual kitchenware.")
+                }
+
                 Section("Bundled Reference Nutrition DB") {
                     if let stats = container.referenceStats {
                         LabeledContent("Total Foods", value: "\(stats.totalItems)")

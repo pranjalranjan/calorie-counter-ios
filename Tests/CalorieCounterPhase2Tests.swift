@@ -740,4 +740,141 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertTrue(allPromptText.contains("Pea protein chunks"))
         XCTAssertTrue(allPromptText.contains("NEW MEAL PHOTO TO ANALYZE"))
     }
+
+    func testMealAnalysisPromptEnforcesTightEstimationAndSugarSaltRules() {
+        let customProfile = UserProfile(
+            dishwareCalibration: DishwareCalibration(katoriMl: 180, plateDiameterCm: 28, rotiDefaultGrams: 40)
+        )
+        let prompt = Prompts.mealAnalysisSystemInstruction(
+            profile: customProfile,
+            correctionRules: [],
+            topStaples: []
+        )
+
+        // Cooked vs raw state rule
+        XCTAssertTrue(prompt.contains("AS-EATEN state"))
+        // Hidden fat, sugar, and salt anti-double-counting rules
+        XCTAssertTrue(prompt.contains("Sugar & sweeteners"))
+        XCTAssertTrue(prompt.contains("Salt & sodium"))
+        XCTAssertTrue(prompt.contains("NEVER double-count"))
+        // Structured portion estimation hierarchy & calibrated kitchenware anchors
+        XCTAssertTrue(prompt.contains("Portion estimation evidence hierarchy"))
+        XCTAssertTrue(prompt.contains("plate ≈ 28 cm"))
+        XCTAssertTrue(prompt.contains("katori ≈ 180 ml"))
+        XCTAssertTrue(prompt.contains("40 g"))
+        // Schema includes oilRichness
+        XCTAssertTrue(prompt.contains("\"oilRichness\""))
+    }
+
+    func testAnalyzerAppliesSuggestedOilRichnessToCookedDishesOnly() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        // Turn 1: Lookup ChariTea Red from bundled curated DB (packaged beverage)
+        let turn1 = GeminiGenerateResponse(
+            candidates: [
+                GeminiCandidate(
+                    content: GeminiContent(
+                        role: "model",
+                        parts: [
+                            GeminiPart(
+                                functionCall: GeminiFunctionCall(
+                                    name: GeminiMealAnalyzer.ToolName.searchLocalNutritionDB.rawValue,
+                                    args: ["query": .string("charitea red")]
+                                )
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+
+        // Turn 2: Cooked restaurant curry ("rich"), light home dal ("light"), and packaged ChariTea ("rich" should be ignored!)
+        let responseJSON = """
+        {
+          "mealSummary": "Restaurant Curry, Light Dal & ChariTea",
+          "detectedContext": "restaurant",
+          "components": [
+            {
+              "name": "Paneer Butter Masala",
+              "matchedFoodId": null,
+              "quantity": 1,
+              "unit": "bowl",
+              "gramsEstimate": 200,
+              "oilRichness": "rich",
+              "confidence": "medium",
+              "assumptionNote": "Rich restaurant gravy with visible butter/cream sheen.",
+              "fallbackPer100g": { "kcal": 150, "proteinG": 8, "carbsG": 10, "fatG": 9 },
+              "alternatives": []
+            },
+            {
+              "name": "Home-style Yellow Dal",
+              "matchedFoodId": null,
+              "quantity": 1,
+              "unit": "katori",
+              "gramsEstimate": 100,
+              "oilRichness": "light",
+              "confidence": "medium",
+              "assumptionNote": "Light oil tadka.",
+              "fallbackPer100g": { "kcal": 120, "proteinG": 6, "carbsG": 15, "fatG": 4 },
+              "alternatives": []
+            },
+            {
+              "name": "ChariTea Red (Organic Rooibos Iced Tea)",
+              "matchedFoodId": "curated:charitea_red_330ml",
+              "quantity": 1,
+              "unit": "bottle",
+              "gramsEstimate": 330,
+              "oilRichness": "rich",
+              "confidence": "high",
+              "assumptionNote": "Standard 330 ml bottle.",
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let turn2 = GeminiGenerateResponse(
+            candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(responseJSON)]))]
+        )
+
+        let mockGemini = MockGeminiAPI(responses: [turn1, turn2])
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        let draft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "paneer butter masala, light dal, charitea red bottle",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .restaurant, countryCode: "CH"),
+                profile: UserProfile()
+            )
+        )
+
+        XCTAssertEqual(draft.items.count, 3)
+
+        // 1. Rich restaurant curry: 200 g base (300 kcal, 18 g fat) + 8 g extra fat (+72 kcal) = 372 kcal, 26 g fat
+        let richCurry = draft.items[0]
+        XCTAssertEqual(richCurry.oilRichness, .rich)
+        XCTAssertTrue(richCurry.isCookedDish)
+        XCTAssertEqual(richCurry.computedNutrition.macros.fatG, 26.0, accuracy: 0.01)
+        XCTAssertEqual(richCurry.computedNutrition.macros.kcal, 372.0, accuracy: 0.01)
+
+        // 2. Light oil dal: 100 g base (120 kcal, 4 g fat) - 15% fat (-0.6 g fat, -5.4 kcal) = 114.6 kcal, 3.4 g fat
+        let lightDal = draft.items[1]
+        XCTAssertEqual(lightDal.oilRichness, .light)
+        XCTAssertTrue(lightDal.isCookedDish)
+        XCTAssertEqual(lightDal.computedNutrition.macros.fatG, 3.4, accuracy: 0.01)
+        XCTAssertEqual(lightDal.computedNutrition.macros.kcal, 114.6, accuracy: 0.01)
+
+        // 3. Packaged ChariTea Red: forced to .normal and exempt from oil adjustment (59.4 kcal, 0 g fat)
+        let tea = draft.items[2]
+        XCTAssertEqual(tea.oilRichness, .normal)
+        XCTAssertFalse(tea.isCookedDish)
+        XCTAssertEqual(tea.computedNutrition.macros.kcal, 59.4, accuracy: 0.05)
+        XCTAssertEqual(tea.computedNutrition.macros.fatG, 0.0, accuracy: 0.01)
+    }
 }
