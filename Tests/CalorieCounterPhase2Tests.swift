@@ -473,8 +473,10 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertFalse(MealMathCalculator.isSanePer100g(MacroNutrients(kcal: 1200, proteinG: 10, carbsG: 10, fatG: 10)))
         // Impossible macro sum (>105 g per 100 g)
         XCTAssertFalse(MealMathCalculator.isSanePer100g(MacroNutrients(kcal: 500, proteinG: 50, carbsG: 50, fatG: 20)))
-        // Severe Atwater physics mismatch (500 kcal vs ~40 kcal from macros)
+        // Severe Atwater physics mismatches (high kcal with tiny/zero macros, or zero kcal with large macros)
         XCTAssertFalse(MealMathCalculator.isSanePer100g(MacroNutrients(kcal: 500, proteinG: 5, carbsG: 5, fatG: 0)))
+        XCTAssertFalse(MealMathCalculator.isSanePer100g(MacroNutrients(kcal: 500, proteinG: 0, carbsG: 0, fatG: 0)))
+        XCTAssertFalse(MealMathCalculator.isSanePer100g(MacroNutrients(kcal: 0, proteinG: 30, carbsG: 40, fatG: 10)))
     }
 
     // MARK: - 4. Multi-Turn GeminiMealAnalyzer Pipeline

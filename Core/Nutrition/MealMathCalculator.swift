@@ -320,7 +320,8 @@ public enum MealMathCalculator {
             return false
         }
         let atwater = (4.0 * macros.proteinG) + (4.0 * macros.carbsG) + (AppConfig.NutritionMath.kcalPerGramFat * macros.fatG)
-        if macros.kcal > AppConfig.NutritionMath.atwaterSanityMinKcal && atwater > AppConfig.NutritionMath.atwaterSanityMinKcal {
+        if max(macros.kcal, atwater) > AppConfig.NutritionMath.atwaterSanityMinKcal {
+            guard atwater > 0 else { return false }
             let ratio = macros.kcal / atwater
             return ratio >= AppConfig.NutritionMath.atwaterMinRatio && ratio <= AppConfig.NutritionMath.atwaterMaxRatio
         }
