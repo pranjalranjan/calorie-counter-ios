@@ -4,10 +4,14 @@
 // API keys (Gemini, optional USDA FDC) are entered directly inside the iOS app's
 // Profile -> API Keys screen and stored exclusively in the iOS Keychain.
 //
-// Uncomment and customize below if you prefer setting signing in xcconfig
-// instead of Xcode's "Signing & Capabilities" tab:
+// What is DEVELOPMENT_TEAM?
+// In Xcode, "Development Team" simply means YOUR OWN personal Apple ID signing identity
+// (a 10-character ID Apple assigns to every free or paid Apple Developer account) used to
+// sign builds for your physical iPhone. You do NOT need to set it here — leave these lines
+// commented out and simply pick your own Apple ID ("Personal Team") in Xcode's
+// Signing & Capabilities tab (or skip signing altogether when running in iOS Simulator).
 
-// DEVELOPMENT_TEAM = YOUR_APPLE_TEAM_ID
+// DEVELOPMENT_TEAM = YOUR_PERSONAL_APPLE_TEAM_ID
 // APP_BUNDLE_IDENTIFIER = com.yourname.caloriecounter
 
 // Optional: uncomment only when signing with a paid Apple Developer Program membership

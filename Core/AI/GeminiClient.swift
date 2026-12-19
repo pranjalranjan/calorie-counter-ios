@@ -165,9 +165,9 @@ public struct GeminiFunctionDeclaration: Encodable, Sendable {
 }
 
 public struct GeminiThinkingConfig: Encodable, Sendable {
-    public let thinkingLevel: String // "LOW", "MEDIUM", "HIGH"
+    public let thinkingLevel: GeminiThinkingLevel
 
-    public init(thinkingLevel: String = "LOW") {
+    public init(thinkingLevel: GeminiThinkingLevel = .low) {
         self.thinkingLevel = thinkingLevel
     }
 }
@@ -182,7 +182,7 @@ public struct GeminiGenerationConfig: Encodable, Sendable {
         temperature: Double? = 0.2,
         responseMimeType: String? = nil,
         responseSchema: JSONValue? = nil,
-        thinkingConfig: GeminiThinkingConfig? = GeminiThinkingConfig(thinkingLevel: "LOW")
+        thinkingConfig: GeminiThinkingConfig? = GeminiThinkingConfig(thinkingLevel: .low)
     ) {
         self.temperature = temperature
         self.responseMimeType = responseMimeType
@@ -230,38 +230,42 @@ public struct GroundedNutritionResult: Sendable {
     public let citations: [String]
 }
 
+public struct DietaryVerdict: Sendable {
+    public let dietFlag: DietFlag
+    public let reason: String?
+}
+
 // MARK: - Gemini Client
 
-/// Direct HTTPS client for the Gemini Developer API (`gemini-4-hydrogen`, `gemini-embedding-2`,
+/// Direct HTTPS client for the Gemini Developer API (`gemini-helium` by default, `gemini-embedding-2`,
 /// and Google Search Grounding). Reads the API key exclusively from iOS Keychain via `x-goog-api-key` header.
 public final class GeminiClient: Sendable {
-    public static let defaultModel = "gemini-4-hydrogen"
-    public static let embeddingModel = "gemini-embedding-2"
-
-    private let baseURL = "https://generativelanguage.googleapis.com/v1beta"
+    private let baseURL: String
     private let session: URLSession
     private let keychain: KeychainService
     private let database: AppDatabase?
 
     public init(
+        baseURL: String = AppConfig.API.geminiBaseURL,
         session: URLSession = .shared,
         keychain: KeychainService = KeychainService(),
         database: AppDatabase? = nil
     ) {
+        self.baseURL = baseURL
         self.session = session
         self.keychain = keychain
         self.database = database
     }
 
     public func generateContent(
-        model: String = GeminiClient.defaultModel,
+        model: GeminiModel = AppConfig.Defaults.geminiModel,
         systemInstruction: String? = nil,
         contents: [GeminiContent],
         tools: [GeminiTool]? = nil,
         generationConfig: GeminiGenerationConfig = GeminiGenerationConfig()
     ) async throws -> GeminiGenerateResponse {
         let apiKey = try requireAPIKey()
-        guard let url = URL(string: "\(baseURL)/models/\(model):generateContent") else {
+        guard let url = URL(string: "\(baseURL)/models/\(model.rawValue):generateContent") else {
             throw GeminiError.invalidURL
         }
 
@@ -274,7 +278,7 @@ public final class GeminiClient: Sendable {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 45
+        request.timeoutInterval = AppConfig.API.geminiTimeoutSeconds
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = try JSONEncoder().encode(body)
@@ -286,16 +290,18 @@ public final class GeminiClient: Sendable {
 
     /// Runs a dedicated Google Search grounded lookup for real-world packaged products,
     /// bottle sizes, or restaurant items missing from local DBs (e.g., "ChariTea red bottle").
+    /// Instructs the model to weigh authoritative regional sources and normalize conflicting figures.
     public func groundedWebNutritionLookup(
         query: String,
-        country: String = "CH",
-        dietType: DietaryType = .ovoLactoVegetarian,
-        model: String = GeminiClient.defaultModel
+        country: String = AppConfig.Defaults.country,
+        dietType: DietaryType = AppConfig.Defaults.dietType,
+        model: GeminiModel = AppConfig.Defaults.geminiModel
     ) async throws -> GroundedNutritionResult? {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return nil }
 
-        let cacheKey = "web:\(country.uppercased()):\(normalized.lowercased())"
+        let countryCode = country.uppercased()
+        let cacheKey = "web:\(countryCode):\(normalized.lowercased())"
         if let cached = try? database?.loadCachedFoods(cacheKey: cacheKey), let first = cached.first {
             guard dietType.allows(first.dietFlag) else { return nil }
             return GroundedNutritionResult(
@@ -304,35 +310,20 @@ public final class GeminiClient: Sendable {
             )
         }
 
-        let prompt = """
-        Look up real, publicly available nutrition facts for: "\(normalized)" (market/region: \(country.uppercased())).
-        Use Google Search to find the official nutrition label or verified food composition data and standard retail bottle/package/serving size.
-        Do NOT invent numbers. Return ONLY a compact JSON object (no markdown fences) with these exact keys:
-        {
-          "name": "Official product or food name",
-          "brand": "Brand name or empty string",
-          "standardServingLabel": "e.g. 1 bottle (330 ml) or 1 portion (100 g)",
-          "standardServingUnit": "bottle | pack | piece | g | ml",
-          "standardServingGramsOrMl": 330,
-          "kcalPer100g": 18,
-          "proteinGPer100g": 0,
-          "carbsGPer100g": 4.3,
-          "fatGPer100g": 0,
-          "fiberGPer100g": 0,
-          "sugarGPer100g": 4.3,
-          "saturatedFatGPer100g": 0,
-          "sodiumMgPer100g": 4
-        }
-        """
+        let prompt = Prompts.groundedNutritionUserPrompt(
+            query: normalized,
+            country: countryCode,
+            dietType: dietType
+        )
 
         let response = try await generateContent(
             model: model,
-            systemInstruction: "You are a factual nutrition researcher. Always ground claims in real manufacturer or public nutrition data via Google Search.",
+            systemInstruction: Prompts.groundedNutritionSystemInstruction,
             contents: [GeminiContent(role: "user", parts: [.text(prompt)])],
             tools: [.googleSearchGrounding],
             generationConfig: GeminiGenerationConfig(
                 temperature: 0.1,
-                thinkingConfig: GeminiThinkingConfig(thinkingLevel: "LOW")
+                thinkingConfig: GeminiThinkingConfig(thinkingLevel: .low)
             )
         )
 
@@ -346,7 +337,13 @@ public final class GeminiClient: Sendable {
             throw GeminiError.decodingFailed("Unexpected web-grounded payload")
         }
 
-        let dietFlag = DietaryGuardrails.classify(name: parsed.name)
+        let dietFlag = await DietaryGuardrails.classifySmart(
+            name: parsed.name,
+            category: FoodCategory.webGrounded.displayName,
+            database: database,
+            gemini: self,
+            model: model
+        )
         guard dietType.allows(dietFlag) else { return nil }
 
         let macros = MacroNutrients(
@@ -378,35 +375,73 @@ public final class GeminiClient: Sendable {
             source: .webGrounded,
             name: parsed.name,
             aliases: parsed.brand ?? "",
-            category: "Web Grounded",
-            country: country.uppercased(),
+            category: .webGrounded,
+            country: countryCode,
             dietFlag: dietFlag,
             per100g: NutrientProfile(macros: macros, micros: micros),
             servings: servings,
             hasMicronutrients: false,
-            sourceURL: citations.first
+            sourceURL: citations.first,
+            confidence: parsed.confidence.flatMap { ConfidenceLevel(rawValue: $0.lowercased()) } ?? .medium,
+            reconciliationNote: parsed.reconciliationNote
         )
 
         try? database?.saveCachedFoods(
             cacheKey: cacheKey,
             sourceType: .webGrounded,
             queryText: normalized,
-            country: country.uppercased(),
+            country: countryCode,
             items: [item]
         )
 
         return GroundedNutritionResult(item: item, citations: citations)
     }
 
-    /// Generates a unified 768-dim normalized multimodal embedding (text + optional meal photo)
+    /// Lightweight LLM-assisted dietary classification for unfamiliar foods, new plant-based brands,
+    /// or regional dishes. Uses `MINIMAL` thinking for sub-second latency and low token cost.
+    public func classifyDietaryFlag(
+        name: String,
+        category: String = "",
+        ingredients: String = "",
+        model: GeminiModel = AppConfig.Defaults.geminiModel
+    ) async throws -> DietaryVerdict {
+        let prompt = Prompts.dietaryClassificationUserPrompt(
+            name: name,
+            category: category,
+            ingredients: ingredients
+        )
+        let response = try await generateContent(
+            model: model,
+            systemInstruction: Prompts.dietaryClassificationSystemInstruction,
+            contents: [GeminiContent(role: "user", parts: [.text(prompt)])],
+            generationConfig: GeminiGenerationConfig(
+                temperature: 0.0,
+                thinkingConfig: GeminiThinkingConfig(thinkingLevel: model.fastestThinkingLevel)
+            )
+        )
+
+        guard let rawText = response.firstText else {
+            throw GeminiError.emptyResponse
+        }
+        let jsonString = Self.extractJSONObject(from: rawText)
+        guard let jsonData = jsonString.data(using: .utf8),
+              let dto = try? JSONDecoder().decode(DietaryVerdictDTO.self, from: jsonData),
+              let flag = DietFlag(rawValue: dto.dietFlag.lowercased()) else {
+            throw GeminiError.decodingFailed("Unexpected dietary verdict payload")
+        }
+        return DietaryVerdict(dietFlag: flag, reason: dto.reason)
+    }
+
+    /// Generates a unified normalized multimodal embedding (text + optional meal photo)
     /// using `gemini-embedding-2` for on-device visual meal memory.
     public func embedMultimodal(
         text: String?,
         imageJPEGData: Data?,
-        outputDimensionality: Int = 768
+        outputDimensionality: Int = AppConfig.Defaults.embeddingDimensions
     ) async throws -> [Float] {
         let apiKey = try requireAPIKey()
-        guard let url = URL(string: "\(baseURL)/models/\(Self.embeddingModel):embedContent") else {
+        let embedModel = AppConfig.Defaults.embeddingModel
+        guard let url = URL(string: "\(baseURL)/models/\(embedModel):embedContent") else {
             throw GeminiError.invalidURL
         }
 
@@ -420,7 +455,7 @@ public final class GeminiClient: Sendable {
         guard !parts.isEmpty else { return [] }
 
         let body = EmbedContentRequest(
-            model: "models/\(Self.embeddingModel)",
+            model: "models/\(embedModel)",
             content: GeminiContent(role: nil, parts: parts),
             outputDimensionality: outputDimensionality
         )
@@ -439,13 +474,13 @@ public final class GeminiClient: Sendable {
     }
 
     /// Lightweight API key verification ping for Profile -> API Keys.
-    public func testConnection(model: String = GeminiClient.defaultModel) async throws -> String {
+    public func testConnection(model: GeminiModel = AppConfig.Defaults.geminiModel) async throws -> String {
         let resp = try await generateContent(
             model: model,
-            contents: [GeminiContent(role: "user", parts: [.text("Reply with exactly: OK")])],
+            contents: [GeminiContent(role: "user", parts: [.text(Prompts.connectionTestPrompt)])],
             generationConfig: GeminiGenerationConfig(
                 temperature: 0,
-                thinkingConfig: GeminiThinkingConfig(thinkingLevel: "LOW")
+                thinkingConfig: GeminiThinkingConfig(thinkingLevel: model.fastestThinkingLevel)
             )
         )
         return resp.firstText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Connected"
@@ -510,4 +545,11 @@ private struct GroundedFoodDTO: Decodable {
     let sugarGPer100g: Double?
     let saturatedFatGPer100g: Double?
     let sodiumMgPer100g: Double?
+    let confidence: String?
+    let reconciliationNote: String?
+}
+
+private struct DietaryVerdictDTO: Decodable {
+    let dietFlag: String
+    let reason: String?
 }

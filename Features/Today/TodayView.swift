@@ -80,7 +80,7 @@ struct TodayView: View {
                 Section("Active Guardrails & Context") {
                     LabeledContent("Diet Mode", value: container.userProfile.dietType.displayName)
                     LabeledContent("Default Region", value: container.userProfile.defaultCountry)
-                    LabeledContent("AI Model", value: container.userProfile.geminiModel)
+                    LabeledContent("AI Model", value: container.userProfile.geminiModel.displayName)
                 }
 
                 Section("Phase 1 Foundation Ready") {

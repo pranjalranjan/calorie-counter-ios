@@ -13,7 +13,7 @@ A personal, 100% on-device **SwiftUI iOS** AI calorie, macro, and micronutrient 
 ## Cost & API Setup
 
 - **Backend / Hosting**: **$0/month** (100% on-device SQLite + direct HTTPS API calls).
-- **Gemini API**: Designed to run on `gemini-4-hydrogen` + `gemini-embedding-2` using the **$10/month Gemini API credits** included with a Google AI Pro subscription (claimable in [Google AI Studio](https://aistudio.google.com/learn/claim-google-ai-plan-credits-in-ai-studio)), which also includes 5,000 free Google Search Grounding queries/month.
+- **Gemini API**: Designed to run on `gemini-helium` + `gemini-embedding-2` using the **$10/month Gemini API credits** included with a Google AI Pro subscription (claimable in [Google AI Studio](https://aistudio.google.com/learn/claim-google-ai-plan-credits-in-ai-studio)), which also includes 5,000 free Google Search Grounding queries/month.
 
 ## Quick Start on Mac (Xcode + iPhone)
 

@@ -3,6 +3,35 @@ import XCTest
 
 final class CalorieCounterCoreTests: XCTestCase {
 
+    // MARK: - Centralized Config & Model Defaults
+
+    func testDefaultConfigUsesGeminiHelium() {
+        XCTAssertEqual(AppConfig.Defaults.geminiModel, .helium)
+        XCTAssertEqual(AppConfig.Defaults.geminiModel.rawValue, "gemini-helium")
+        XCTAssertEqual(UserProfile().geminiModel, .helium)
+        XCTAssertEqual(AppConfig.Defaults.referenceSearchWeights, FTSColumnWeights(name: 4.0, aliases: 2.0, category: 1.0))
+    }
+
+    func testPromptsContainConflictNormalizationAndDietDirective() {
+        let prompt = Prompts.groundedNutritionUserPrompt(
+            query: "ChariTea red bottle",
+            country: "CH",
+            dietType: .ovoLactoVegetarian
+        )
+        XCTAssertTrue(prompt.contains("CONFLICT RESOLUTION & NORMALIZATION RULES"))
+        XCTAssertTrue(prompt.contains("reconciliationNote"))
+        XCTAssertTrue(prompt.contains("OVO-LACTO VEGETARIAN"))
+        XCTAssertTrue(prompt.contains("CH"))
+    }
+
+    func testFoodCategoryEnumMapping() {
+        XCTAssertEqual(FoodCategory.from(raw: "Web Grounded"), .webGrounded)
+        XCTAssertEqual(FoodCategory.from(raw: "Indian Dish"), .indianDish)
+        XCTAssertEqual(FoodCategory.from(raw: "Plant Protein"), .plantProtein)
+        XCTAssertEqual(FoodCategory.from(raw: "Dairy/Milk"), .dairy)
+        XCTAssertEqual(FoodCategory.from(raw: "Unknown Custom", fallback: .packagedFood), .packagedFood)
+    }
+
     // MARK: - Dietary Guardrails
 
     func testOvoLactoVegetarianBlocksMeatAndFish() {
@@ -23,6 +52,47 @@ final class CalorieCounterCoreTests: XCTestCase {
         XCTAssertTrue(DietaryGuardrails.isAllowed(name: "Eggplant bharta", dietType: .ovoLactoVegetarian))
         XCTAssertTrue(DietaryGuardrails.isAllowed(name: "Chickpea Chana Masala", dietType: .ovoLactoVegetarian))
         XCTAssertTrue(DietaryGuardrails.isAllowed(name: "Paneer Tikka", dietType: .ovoLactoVegetarian))
+    }
+
+    func testLearnedDietaryClassificationCacheAndUserOverridePrecedence() throws {
+        let tempUserDB = NSTemporaryDirectory() + "test_diet_\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: tempUserDB) }
+
+        let db = try AppDatabase(userDBPath: tempUserDB, referenceDBPath: nil)
+
+        // 1. Save an LLM classification for a regional dish not in static regexes
+        try db.saveDietaryClassification(
+            DietaryClassificationRecord(
+                normalizedName: "Laal Maas",
+                dietFlag: .nonVeg,
+                source: .llm,
+                reason: "Traditional Rajasthani mutton curry."
+            )
+        )
+        XCTAssertFalse(
+            DietaryGuardrails.isAllowed(name: "Laal Maas", dietType: .ovoLactoVegetarian, database: db)
+        )
+
+        // 2. Explicit user override takes precedence and cannot be overwritten by a subsequent LLM verdict
+        try db.saveDietaryClassification(
+            DietaryClassificationRecord(
+                normalizedName: "Green Mountain Chunks",
+                dietFlag: .vegan,
+                source: .userOverride,
+                reason: "User confirmed plant-based."
+            )
+        )
+        try db.saveDietaryClassification(
+            DietaryClassificationRecord(
+                normalizedName: "Green Mountain Chunks",
+                dietFlag: .nonVeg,
+                source: .llm,
+                reason: "Uncertain automated guess."
+            )
+        )
+        let saved = try db.lookupDietaryClassification(name: "Green Mountain Chunks")
+        XCTAssertEqual(saved?.dietFlag, .vegan)
+        XCTAssertEqual(saved?.source, .userOverride)
     }
 
     // MARK: - Deterministic Nutrient Scaling
@@ -56,7 +126,7 @@ final class CalorieCounterCoreTests: XCTestCase {
         XCTAssertEqual(pack?.unit, "pack")
     }
 
-    // MARK: - SQLite, Weight 7d EMA & vDSP Vector Search
+    // MARK: - SQLite, Weight 7d EMA, Parameterized FTS5 Weights & vDSP Vector Search
 
     func testAppDatabaseWeightEMAAndVectorMemory() throws {
         let tempUserDB = NSTemporaryDirectory() + "test_\(UUID().uuidString).sqlite"
@@ -98,9 +168,14 @@ final class CalorieCounterCoreTests: XCTestCase {
         XCTAssertEqual(matches.first?.meal.id, meal1.id)
         XCTAssertGreaterThan(matches.first?.similarity ?? 0, 0.95)
 
-        // 3. Bundled Reference DB search (if bundled in test host)
+        // 3. Bundled Reference DB search using named parameterized FTSColumnWeights
         if db.referenceDB != nil {
-            let dalHits = try db.searchReferenceFoods(query: "dal", countryPriority: "IN", dietType: .ovoLactoVegetarian)
+            let dalHits = try db.searchReferenceFoods(
+                query: "dal",
+                countryPriority: "IN",
+                dietType: .ovoLactoVegetarian,
+                weights: AppConfig.Defaults.referenceSearchWeights
+            )
             XCTAssertFalse(dalHits.isEmpty)
             let meatHits = try db.searchReferenceFoods(query: "chicken", countryPriority: "CH", dietType: .ovoLactoVegetarian)
             XCTAssertTrue(meatHits.allSatisfy { $0.dietFlag != .nonVeg })

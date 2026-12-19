@@ -26,8 +26,8 @@ public final class NutritionLookupService: Sendable {
     /// Instant local search across Tier 0 (Personal Staples) and Tier 1 (Bundled INDB + Swiss FSVO + Curated).
     public func searchLocal(
         query: String,
-        country: String = "CH",
-        dietType: DietaryType = .ovoLactoVegetarian,
+        country: String = AppConfig.Defaults.country,
+        dietType: DietaryType = AppConfig.Defaults.dietType,
         limit: Int = 15
     ) throws -> [ReferenceFoodItem] {
         var combined: [ReferenceFoodItem] = []
@@ -35,7 +35,7 @@ public final class NutritionLookupService: Sendable {
         // Tier 0: Personal Staples first
         let staples = try database.searchPersonalStaples(query: query, limit: 5)
         for s in staples {
-            let flag = DietaryGuardrails.classify(name: s.canonicalName)
+            let flag = DietaryGuardrails.classify(name: s.canonicalName, database: database)
             guard dietType.allows(flag) else { continue }
             combined.append(
                 ReferenceFoodItem(
@@ -43,7 +43,8 @@ public final class NutritionLookupService: Sendable {
                     source: .personalStaple,
                     name: s.canonicalName,
                     aliases: s.aliases.joined(separator: ", "),
-                    category: s.usualContext.displayName,
+                    category: .personalStaple,
+                    categoryDetail: s.usualContext.displayName,
                     country: country,
                     dietFlag: flag,
                     per100g: s.per100g,
@@ -75,10 +76,10 @@ public final class NutritionLookupService: Sendable {
     /// Full online lookup across Open Food Facts, USDA FDC, and optional Gemini Web Search Grounding.
     public func searchOnline(
         query: String,
-        country: String = "CH",
-        dietType: DietaryType = .ovoLactoVegetarian,
+        country: String = AppConfig.Defaults.country,
+        dietType: DietaryType = AppConfig.Defaults.dietType,
         includeWebGrounding: Bool = false,
-        geminiModel: String = GeminiClient.defaultModel
+        geminiModel: GeminiModel = AppConfig.Defaults.geminiModel
     ) async -> [ReferenceFoodItem] {
         var results: [ReferenceFoodItem] = []
 

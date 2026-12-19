@@ -168,6 +168,22 @@ public final class AppDatabase: @unchecked Sendable {
                 """)
             }
         }
+
+        if currentVersion < 2 {
+            try userDB.inTransaction {
+                try userDB.execute("""
+                    CREATE TABLE IF NOT EXISTS dietary_classifications (
+                        normalized_name TEXT PRIMARY KEY,
+                        diet_flag TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        reason TEXT,
+                        updated_at REAL NOT NULL
+                    );
+
+                    PRAGMA user_version = 2;
+                """)
+            }
+        }
     }
 
     // MARK: - User Profile
@@ -275,18 +291,20 @@ public final class AppDatabase: @unchecked Sendable {
 
     public func searchReferenceFoods(
         query rawQuery: String,
-        countryPriority: String = "CH",
-        dietType: DietaryType = .ovoLactoVegetarian,
+        countryPriority: String = AppConfig.Defaults.country,
+        dietType: DietaryType = AppConfig.Defaults.dietType,
+        weights: FTSColumnWeights = AppConfig.Defaults.referenceSearchWeights,
         limit: Int = 15
     ) throws -> [ReferenceFoodItem] {
         guard let ref = referenceDB else { return [] }
         let ftsQuery = Self.sanitizeFTS5Query(rawQuery)
         guard !ftsQuery.isEmpty else { return [] }
 
+        // Column weights correspond to the FTS5 index columns: (name, aliases, category)
         let sql = """
             SELECT f.id, f.source_db, f.name, f.aliases, f.category, f.country, f.diet_flag,
                    f.has_micronutrients, f.nutrients_json, f.servings_json, f.source_url,
-                   bm25(ref_foods_fts, 4.0, 2.0, 1.0) AS rank
+                   bm25(ref_foods_fts, ?, ?, ?) AS rank
             FROM ref_foods_fts fts
             JOIN ref_foods f ON f.rowid = fts.rowid
             WHERE ref_foods_fts MATCH ?
@@ -300,7 +318,14 @@ public final class AppDatabase: @unchecked Sendable {
         let fetchLimit = max(limit * 3, 30)
         let rows = try ref.query(
             sql,
-            bindings: [.text(ftsQuery), .text(countryPriority.uppercased()), .int(fetchLimit)]
+            bindings: [
+                .double(weights.name),
+                .double(weights.aliases),
+                .double(weights.category),
+                .text(ftsQuery),
+                .text(countryPriority.uppercased()),
+                .int(fetchLimit)
+            ]
         ) { row -> ReferenceFoodItem? in
             let flag = DietFlag(rawValue: row.string(at: 6)) ?? .vegetarian
             guard dietType.allows(flag) else { return nil }
@@ -322,12 +347,22 @@ public final class AppDatabase: @unchecked Sendable {
             let servings = (try? decoder.decode([ServingSize].self, from: servingsData))
                 ?? [ServingSize(label: "100 g", unit: "g", grams: 100)]
 
+            let rawCategory = row.string(at: 4)
+            let fallbackCategory: FoodCategory = {
+                switch sourceType {
+                case .indb: return .indianDish
+                case .swissFSVO: return .swissFood
+                default: return .other
+                }
+            }()
+
             return ReferenceFoodItem(
                 id: row.string(at: 0),
                 source: sourceType,
                 name: row.string(at: 2),
                 aliases: row.string(at: 3),
-                category: row.string(at: 4),
+                category: FoodCategory.from(raw: rawCategory, fallback: fallbackCategory),
+                categoryDetail: rawCategory.isEmpty ? nil : rawCategory,
                 country: row.string(at: 5),
                 dietFlag: flag,
                 per100g: profile,
@@ -352,9 +387,92 @@ public final class AppDatabase: @unchecked Sendable {
         return tokens.map { "\($0)*" }.joined(separator: " ")
     }
 
+    // MARK: - Learned Dietary Classifications (LLM Verdicts & User Overrides)
+
+    public func lookupDietaryClassification(name: String) throws -> DietaryClassificationRecord? {
+        let key = DietaryGuardrails.normalizedKey(for: name)
+        guard !key.isEmpty else { return nil }
+        return try userDB.query(
+            """
+            SELECT normalized_name, diet_flag, source, reason, updated_at
+            FROM dietary_classifications
+            WHERE normalized_name = ?
+            LIMIT 1;
+            """,
+            bindings: [.text(key)]
+        ) { row in
+            DietaryClassificationRecord(
+                normalizedName: row.string(at: 0),
+                dietFlag: DietFlag(rawValue: row.string(at: 1)) ?? .vegetarian,
+                source: DietaryClassificationSource(rawValue: row.string(at: 2)) ?? .llm,
+                reason: row.optionalString(at: 3),
+                updatedAt: Date(timeIntervalSince1970: row.double(at: 4))
+            )
+        }.first
+    }
+
+    public func saveDietaryClassification(_ record: DietaryClassificationRecord) throws {
+        let key = DietaryGuardrails.normalizedKey(for: record.normalizedName)
+        guard !key.isEmpty else { return }
+        // Never let an automated LLM verdict overwrite an explicit user override
+        try userDB.run(
+            """
+            INSERT INTO dietary_classifications (normalized_name, diet_flag, source, reason, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(normalized_name) DO UPDATE SET
+                diet_flag = CASE
+                    WHEN dietary_classifications.source = 'user_override' AND excluded.source != 'user_override'
+                    THEN dietary_classifications.diet_flag
+                    ELSE excluded.diet_flag
+                END,
+                source = CASE
+                    WHEN dietary_classifications.source = 'user_override' AND excluded.source != 'user_override'
+                    THEN dietary_classifications.source
+                    ELSE excluded.source
+                END,
+                reason = CASE
+                    WHEN dietary_classifications.source = 'user_override' AND excluded.source != 'user_override'
+                    THEN dietary_classifications.reason
+                    ELSE excluded.reason
+                END,
+                updated_at = excluded.updated_at;
+            """,
+            bindings: [
+                .text(key),
+                .text(record.dietFlag.rawValue),
+                .text(record.source.rawValue),
+                .optionalText(record.reason),
+                .double(record.updatedAt.timeIntervalSince1970)
+            ]
+        )
+    }
+
+    public func fetchDietaryClassifications(limit: Int = 50) throws -> [DietaryClassificationRecord] {
+        try userDB.query(
+            """
+            SELECT normalized_name, diet_flag, source, reason, updated_at
+            FROM dietary_classifications
+            ORDER BY updated_at DESC
+            LIMIT ?;
+            """,
+            bindings: [.int(limit)]
+        ) { row in
+            DietaryClassificationRecord(
+                normalizedName: row.string(at: 0),
+                dietFlag: DietFlag(rawValue: row.string(at: 1)) ?? .vegetarian,
+                source: DietaryClassificationSource(rawValue: row.string(at: 2)) ?? .llm,
+                reason: row.optionalString(at: 3),
+                updatedAt: Date(timeIntervalSince1970: row.double(at: 4))
+            )
+        }
+    }
+
     // MARK: - Nutrition API Cache
 
-    public func loadCachedFoods(cacheKey: String, maxAgeSeconds: TimeInterval = 60 * 60 * 24 * 14) throws -> [ReferenceFoodItem]? {
+    public func loadCachedFoods(
+        cacheKey: String,
+        maxAgeSeconds: TimeInterval = AppConfig.Defaults.nutritionCacheTTLSeconds
+    ) throws -> [ReferenceFoodItem]? {
         let cutoff = Date().timeIntervalSince1970 - maxAgeSeconds
         let rows = try userDB.query(
             "SELECT items_json FROM nutrition_cache WHERE cache_key = ? AND fetched_at >= ? LIMIT 1;",
@@ -627,11 +745,11 @@ public final class AppDatabase: @unchecked Sendable {
     }
 
     /// Performs fast on-device exact cosine similarity via Apple Accelerate (vDSP),
-    /// adding a slight bonus (+0.04) when the past meal matches the current location context.
+    /// adding a slight bonus when the past meal matches the current location context.
     public func findSimilarMeals(
         embedding queryVector: [Float],
         preferredContext: MealContext? = nil,
-        minSimilarity: Float = 0.65,
+        minSimilarity: Float = AppConfig.Defaults.minMealSimilarityScore,
         limit: Int = 3
     ) throws -> [SimilarMealMatch] {
         guard !queryVector.isEmpty else { return [] }
@@ -651,7 +769,9 @@ public final class AppDatabase: @unchecked Sendable {
             guard rawScore >= minSimilarity else { return nil }
 
             let meal = try buildMealLog(from: row)
-            let contextBonus: Float = (preferredContext != nil && meal.mealContext == preferredContext) ? 0.04 : 0.0
+            let contextBonus: Float = (preferredContext != nil && meal.mealContext == preferredContext)
+                ? AppConfig.Defaults.sameContextSimilarityBonus
+                : 0.0
             return (meal, min(1.0, rawScore + contextBonus))
         }
 
@@ -733,12 +853,12 @@ public final class AppDatabase: @unchecked Sendable {
                 ]
             )
 
-            // Recompute chronological 7-day EMA (alpha = 2 / (7 + 1) = 0.25)
+            // Recompute chronological 7-day EMA using configured smoothing factor
             let chronological = try userDB.query(
                 "SELECT date_key, weight_kg FROM weight_logs ORDER BY date_key ASC;"
             ) { ($0.string(at: 0), $0.double(at: 1)) }
 
-            let alpha = 0.25
+            let alpha = AppConfig.Defaults.weightEMAAlpha
             var runningEMA: Double?
             for (dk, kg) in chronological {
                 let nextEMA = runningEMA.map { alpha * kg + (1.0 - alpha) * $0 } ?? kg

@@ -19,7 +19,7 @@ public final class USDAClient: Sendable {
 
     public func search(
         query: String,
-        dietType: DietaryType = .ovoLactoVegetarian,
+        dietType: DietaryType = AppConfig.Defaults.dietType,
         limit: Int = 6
     ) async throws -> [ReferenceFoodItem] {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -31,8 +31,8 @@ public final class USDAClient: Sendable {
         }
 
         // Uses user's optional Keychain USDA key, falling back to USDA's public DEMO_KEY
-        let apiKey = keychain.read(.usdaAPIKey) ?? "DEMO_KEY"
-        var components = URLComponents(string: "https://api.nal.usda.gov/fdc/v1/foods/search")!
+        let apiKey = keychain.read(.usdaAPIKey) ?? AppConfig.API.usdaFallbackKey
+        var components = URLComponents(string: AppConfig.API.usdaSearchEndpoint)!
         components.queryItems = [
             URLQueryItem(name: "query", value: normalized),
             URLQueryItem(name: "dataType", value: "Foundation,SR Legacy,Survey (FNDDS)"),
@@ -42,7 +42,7 @@ public final class USDAClient: Sendable {
 
         guard let url = components.url else { return [] }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 12
+        request.timeoutInterval = AppConfig.API.nutritionSearchTimeoutSeconds
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -50,7 +50,7 @@ public final class USDAClient: Sendable {
         }
 
         let decoded = try JSONDecoder().decode(USDASearchResponse.self, from: data)
-        let mapped = decoded.foods.compactMap { Self.mapFood($0) }
+        let mapped = decoded.foods.compactMap { Self.mapFood($0, database: database) }
 
         try? database?.saveCachedFoods(
             cacheKey: cacheKey,
@@ -63,7 +63,7 @@ public final class USDAClient: Sendable {
         return Array(mapped.filter { dietType.allows($0.dietFlag) }.prefix(limit))
     }
 
-    private static func mapFood(_ food: USDAFood) -> ReferenceFoodItem? {
+    private static func mapFood(_ food: USDAFood, database: AppDatabase?) -> ReferenceFoodItem? {
         var byNumber: [String: Double] = [:]
         for n in food.foodNutrients {
             if let num = n.nutrientNumber, let val = n.value {
@@ -101,14 +101,16 @@ public final class USDAClient: Sendable {
 
         let dietFlag = DietaryGuardrails.classify(
             name: food.description,
-            category: food.foodCategory ?? ""
+            category: food.foodCategory ?? "",
+            database: database
         )
 
         return ReferenceFoodItem(
             id: "usda:\(food.fdcId)",
             source: .usda,
             name: food.description,
-            category: food.foodCategory ?? "USDA Generic",
+            category: FoodCategory.from(raw: food.foodCategory, fallback: .usdaGeneric),
+            categoryDetail: food.foodCategory,
             country: "US",
             dietFlag: dietFlag,
             per100g: NutrientProfile(macros: macros, micros: micros),

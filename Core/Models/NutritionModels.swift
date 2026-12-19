@@ -294,6 +294,87 @@ public enum ConfidenceLevel: String, Codable, Sendable {
     case low
 }
 
+public enum FoodCategory: String, Codable, CaseIterable, Sendable {
+    case indianDish = "indian_dish"
+    case indianBread = "indian_bread"
+    case swissFood = "swiss_food"
+    case plantProtein = "plant_protein"
+    case dairy = "dairy"
+    case fatsAndOils = "fats_and_oils"
+    case packagedFood = "packaged_food"
+    case packagedBeverage = "packaged_beverage"
+    case usdaGeneric = "usda_generic"
+    case webGrounded = "web_grounded"
+    case personalStaple = "personal_staple"
+    case other = "other"
+
+    public var displayName: String {
+        switch self {
+        case .indianDish: return "Indian Dish"
+        case .indianBread: return "Indian Bread"
+        case .swissFood: return "Swiss Food"
+        case .plantProtein: return "Plant Protein"
+        case .dairy: return "Dairy"
+        case .fatsAndOils: return "Fats & Oils"
+        case .packagedFood: return "Packaged Food"
+        case .packagedBeverage: return "Packaged Beverage"
+        case .usdaGeneric: return "USDA Generic"
+        case .webGrounded: return "Web Grounded"
+        case .personalStaple: return "Personal Staple"
+        case .other: return "Food"
+        }
+    }
+
+    public static func from(raw: String?, fallback: FoodCategory = .other) -> FoodCategory {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else {
+            return fallback
+        }
+        if let exact = FoodCategory(rawValue: normalized) { return exact }
+        if normalized.contains("indian bread") { return .indianBread }
+        if normalized.contains("indian") { return .indianDish }
+        if normalized.contains("plant protein") { return .plantProtein }
+        if normalized.contains("dairy") || normalized.contains("milk") || normalized.contains("cheese") { return .dairy }
+        if normalized.contains("oil") || normalized.contains("fat") { return .fatsAndOils }
+        if normalized.contains("beverage") || normalized.contains("drink") || normalized.contains("tea") { return .packagedBeverage }
+        if normalized.contains("packaged") { return .packagedFood }
+        if normalized.contains("swiss") { return .swissFood }
+        if normalized.contains("usda") { return .usdaGeneric }
+        if normalized.contains("web") { return .webGrounded }
+        if normalized.contains("staple") { return .personalStaple }
+        return fallback
+    }
+}
+
+public enum DietaryClassificationSource: String, Codable, Sendable {
+    case deterministic
+    case llm
+    case userOverride = "user_override"
+}
+
+public struct DietaryClassificationRecord: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { normalizedName }
+    public var normalizedName: String
+    public var dietFlag: DietFlag
+    public var source: DietaryClassificationSource
+    public var reason: String?
+    public var updatedAt: Date
+
+    public init(
+        normalizedName: String,
+        dietFlag: DietFlag,
+        source: DietaryClassificationSource,
+        reason: String? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.normalizedName = normalizedName
+        self.dietFlag = dietFlag
+        self.source = source
+        self.reason = reason
+        self.updatedAt = updatedAt
+    }
+}
+
 public enum BiologicalSexForBMR: String, Codable, CaseIterable, Identifiable, Sendable {
     case male
     case female
@@ -309,38 +390,47 @@ public struct ReferenceFoodItem: Codable, Identifiable, Equatable, Sendable {
     public var source: NutritionSourceType
     public var name: String
     public var aliases: String
-    public var category: String
+    public var category: FoodCategory
+    public var categoryDetail: String?
     public var country: String
     public var dietFlag: DietFlag
     public var per100g: NutrientProfile
     public var servings: [ServingSize]
     public var hasMicronutrients: Bool
     public var sourceURL: String?
+    public var confidence: ConfidenceLevel?
+    public var reconciliationNote: String?
 
     public init(
         id: String,
         source: NutritionSourceType,
         name: String,
         aliases: String = "",
-        category: String = "",
-        country: String = "CH",
+        category: FoodCategory = .other,
+        categoryDetail: String? = nil,
+        country: String = AppConfig.Defaults.country,
         dietFlag: DietFlag = .vegetarian,
         per100g: NutrientProfile,
         servings: [ServingSize] = [ServingSize(label: "100 g", unit: "g", grams: 100)],
         hasMicronutrients: Bool = false,
-        sourceURL: String? = nil
+        sourceURL: String? = nil,
+        confidence: ConfidenceLevel? = nil,
+        reconciliationNote: String? = nil
     ) {
         self.id = id
         self.source = source
         self.name = name
         self.aliases = aliases
         self.category = category
+        self.categoryDetail = categoryDetail
         self.country = country
         self.dietFlag = dietFlag
         self.per100g = per100g
         self.servings = servings
         self.hasMicronutrients = hasMicronutrients
         self.sourceURL = sourceURL
+        self.confidence = confidence
+        self.reconciliationNote = reconciliationNote
     }
 
     public var defaultServing: ServingSize {
@@ -377,13 +467,13 @@ public struct UserProfile: Codable, Equatable, Sendable {
     public var defaultActiveKcal: Double
     public var targetDailyDeficitKcal: Double
     public var dailyProteinTargetG: Double
-    public var geminiModel: String
+    public var geminiModel: GeminiModel
     public var dishwareCalibration: DishwareCalibration
 
     public init(
         id: String = "default",
-        dietType: DietaryType = .ovoLactoVegetarian,
-        defaultCountry: String = "CH",
+        dietType: DietaryType = AppConfig.Defaults.dietType,
+        defaultCountry: String = AppConfig.Defaults.country,
         primaryCuisines: [String] = ["Indian home-cooked", "Swiss/European"],
         birthYear: Int = 1995,
         heightCm: Double = 175,
@@ -393,7 +483,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
         defaultActiveKcal: Double = 350,
         targetDailyDeficitKcal: Double = 400,
         dailyProteinTargetG: Double = 110,
-        geminiModel: String = "gemini-4-hydrogen",
+        geminiModel: GeminiModel = AppConfig.Defaults.geminiModel,
         dishwareCalibration: DishwareCalibration = DishwareCalibration()
     ) {
         self.id = id

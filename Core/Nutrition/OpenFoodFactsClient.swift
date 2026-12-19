@@ -13,8 +13,8 @@ public final class OpenFoodFactsClient: Sendable {
 
     public func search(
         query: String,
-        country: String = "CH",
-        dietType: DietaryType = .ovoLactoVegetarian,
+        country: String = AppConfig.Defaults.country,
+        dietType: DietaryType = AppConfig.Defaults.dietType,
         limit: Int = 8
     ) async throws -> [ReferenceFoodItem] {
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,8 +50,8 @@ public final class OpenFoodFactsClient: Sendable {
 
         guard let url = components.url else { return [] }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 12
-        request.setValue("CalorieCounteriOS/0.1 (personal nutrition tracker)", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = AppConfig.API.nutritionSearchTimeoutSeconds
+        request.setValue(AppConfig.API.openFoodFactsUserAgent, forHTTPHeaderField: "User-Agent")
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -60,7 +60,7 @@ public final class OpenFoodFactsClient: Sendable {
 
         let decoded = try JSONDecoder().decode(OFFSearchResponse.self, from: data)
         let mapped = decoded.products.compactMap { product -> ReferenceFoodItem? in
-            Self.mapProduct(product, country: countryCode)
+            Self.mapProduct(product, country: countryCode, database: database)
         }
 
         try? database?.saveCachedFoods(
@@ -74,7 +74,11 @@ public final class OpenFoodFactsClient: Sendable {
         return Array(mapped.filter { dietType.allows($0.dietFlag) }.prefix(limit))
     }
 
-    public static func mapProduct(_ product: OFFProduct, country: String) -> ReferenceFoodItem? {
+    public static func mapProduct(
+        _ product: OFFProduct,
+        country: String,
+        database: AppDatabase? = nil
+    ) -> ReferenceFoodItem? {
         guard let rawName = product.productName?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawName.isEmpty,
               let nutriments = product.nutriments,
@@ -129,7 +133,8 @@ public final class OpenFoodFactsClient: Sendable {
         let dietFlag = DietaryGuardrails.classify(
             name: displayName,
             category: product.categories ?? "",
-            ingredientsText: product.ingredientsText ?? ""
+            ingredientsText: product.ingredientsText ?? "",
+            database: database
         )
 
         let code = product.code ?? UUID().uuidString
@@ -140,7 +145,8 @@ public final class OpenFoodFactsClient: Sendable {
             source: .openFoodFacts,
             name: displayName,
             aliases: brand,
-            category: product.categories ?? "Packaged Food",
+            category: FoodCategory.from(raw: product.categories, fallback: .packagedFood),
+            categoryDetail: product.categories,
             country: country,
             dietFlag: dietFlag,
             per100g: NutrientProfile(macros: macros, micros: micros),

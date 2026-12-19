@@ -8,6 +8,7 @@ struct ProfileView: View {
     @State private var keyStatusMessage: String?
     @State private var isTestingGemini = false
     @State private var geminiTestResult: String?
+    @State private var showOptionalKeys = false
 
     var body: some View {
         NavigationStack {
@@ -72,28 +73,6 @@ struct ProfileView: View {
                     Text("Keys are stored exclusively in this iPhone's hardware Keychain and never written to git or cloud storage. Uses your Google AI Pro $10/month AI Studio credits.")
                 }
 
-                Section {
-                    if let masked = container.keychain.maskedPreview(.usdaAPIKey) {
-                        LabeledContent("USDA Key (Keychain)", value: masked)
-                    }
-                    SecureField("Optional USDA FDC key (uses DEMO_KEY if empty)", text: $usdaKeyInput)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("Save Optional USDA Key") {
-                        do {
-                            try container.keychain.save(usdaKeyInput, for: .usdaAPIKey)
-                            usdaKeyInput = ""
-                            container.refreshKeychainState()
-                            keyStatusMessage = "Saved USDA key to Keychain."
-                        } catch {
-                            keyStatusMessage = error.localizedDescription
-                        }
-                    }
-                    .disabled(usdaKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } header: {
-                    Text("Optional USDA FoodData Central Key")
-                }
-
                 Section("Dietary Guardrails") {
                     Picker("Diet Mode", selection: profileBinding(\.dietType)) {
                         ForEach(DietaryType.allCases) { mode in
@@ -114,9 +93,9 @@ struct ProfileView: View {
                     }
 
                     Picker("Gemini Model", selection: profileBinding(\.geminiModel)) {
-                        Text("Gemini 4 Hydrogen (Recommended)").tag("gemini-4-hydrogen")
-                        Text("Gemini 3.8 Flash").tag("gemini-3.8-flash")
-                        Text("Gemini 4 Neon").tag("gemini-4-neon")
+                        ForEach(GeminiModel.allCases) { model in
+                            Text(model.displayName).tag(model)
+                        }
                     }
                 }
 
@@ -147,6 +126,31 @@ struct ProfileView: View {
                     } else {
                         Text("Bundled nutrition_reference.sqlite not found in app resources.")
                             .foregroundStyle(.red)
+                    }
+                }
+
+                Section("Advanced / Optional") {
+                    DisclosureGroup("Optional USDA FoodData Central Key", isExpanded: $showOptionalKeys) {
+                        Text("Not required. USDA fallback lookups automatically use USDA's free built-in DEMO_KEY unless you choose to add your own higher-rate-limit key.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let masked = container.keychain.maskedPreview(.usdaAPIKey) {
+                            LabeledContent("Saved Key", value: masked)
+                        }
+                        SecureField("Optional USDA FDC key", text: $usdaKeyInput)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        Button("Save Optional USDA Key") {
+                            do {
+                                try container.keychain.save(usdaKeyInput, for: .usdaAPIKey)
+                                usdaKeyInput = ""
+                                container.refreshKeychainState()
+                                keyStatusMessage = "Saved optional USDA key to Keychain."
+                            } catch {
+                                keyStatusMessage = error.localizedDescription
+                            }
+                        }
+                        .disabled(usdaKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
@@ -183,7 +187,7 @@ struct ProfileView: View {
         defer { isTestingGemini = false }
         do {
             let reply = try await container.gemini.testConnection(model: container.userProfile.geminiModel)
-            geminiTestResult = "Connected (\(container.userProfile.geminiModel)): \(reply)"
+            geminiTestResult = "Connected (\(container.userProfile.geminiModel.rawValue)): \(reply)"
         } catch {
             geminiTestResult = error.localizedDescription
         }

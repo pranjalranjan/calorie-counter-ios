@@ -217,9 +217,22 @@ private struct FoodDetailSheet: View {
                     }
                 }
 
-                Section("Source") {
+                Section("Source & Verification") {
                     LabeledContent("Database", value: item.source.badgeLabel)
+                    LabeledContent("Category", value: item.categoryDetail ?? item.category.displayName)
                     LabeledContent("Region", value: item.country)
+                    if let confidence = item.confidence {
+                        LabeledContent("Confidence", value: confidence.rawValue.capitalized)
+                    }
+                    if let note = item.reconciliationNote, !note.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Normalization Note")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(note)
+                                .font(.footnote)
+                        }
+                    }
                     if let urlStr = item.sourceURL, let url = URL(string: urlStr) {
                         Link("View Source", destination: url)
                     }
