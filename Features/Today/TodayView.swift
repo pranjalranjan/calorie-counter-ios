@@ -444,48 +444,138 @@ struct TodayView: View {
 }
 
 private struct QuickWeightEntrySheet: View {
-    @State private var weightKg: Double
+    @State private var weightText: String
     @State private var date: Date = Date()
+    @FocusState private var isFieldFocused: Bool
+
+    private let fallbackWeightKg: Double
     let onSave: (Date, Double) -> Void
     @Environment(\.dismiss) private var dismiss
 
     init(initialWeightKg: Double, onSave: @escaping (Date, Double) -> Void) {
-        _weightKg = State(initialValue: (initialWeightKg * 10).rounded() / 10.0)
+        let rounded = (initialWeightKg * 10).rounded() / 10.0
+        self.fallbackWeightKg = rounded
+        _weightText = State(initialValue: String(format: "%.1f", rounded))
         self.onSave = onSave
+    }
+
+    private var parsedWeightKg: Double? {
+        let normalized = weightText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(normalized), value >= 25, value <= 250 else {
+            return nil
+        }
+        return (value * 10).rounded() / 10.0
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
+                    VStack(spacing: 14) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Spacer()
+                            TextField(String(format: "%.1f", fallbackWeightKg), text: $weightText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.center)
+                                .font(.system(size: 40, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .frame(minWidth: 118, maxWidth: 165)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .focused($isFieldFocused)
+
+                            Text("kg")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(Color.secondary)
+
+                            if !weightText.isEmpty {
+                                Button {
+                                    weightText = ""
+                                    isFieldFocused = true
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(Color.secondary.opacity(0.75))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Clear weight")
+                            }
+                            Spacer()
+                        }
+
+                        // Quick 1-tap nudge pills for fast daily adjustments
+                        HStack(spacing: 6) {
+                            ForEach([-1.0, -0.5, -0.1, 0.1, 0.5, 1.0], id: \.self) { delta in
+                                Button {
+                                    adjustWeight(by: delta)
+                                } label: {
+                                    Text(delta > 0 ? String(format: "+%.1f", delta) : String(format: "%.1f", delta))
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(Color.primary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(Color(.tertiarySystemFill))
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(Color.secondary.opacity(0.25), lineWidth: 0.8)
+                                        )
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if parsedWeightKg == nil && !weightText.isEmpty {
+                            Text("Enter a valid weight between 25 and 250 kg.")
+                                .font(.caption)
+                                .foregroundStyle(Color.orange)
+                        }
+                    }
+                    .padding(.vertical, 6)
+
                     DatePicker("Date", selection: $date, displayedComponents: .date)
-                    Stepper(
-                        String(format: "Weight: %.1f kg", weightKg),
-                        value: $weightKg,
-                        in: 30...220,
-                        step: 0.1
-                    )
                 } header: {
                     Text("Log Body Weight")
                 } footer: {
-                    Text("Automatically recalculates your 7-day EMA trend and updates your resting metabolic estimate.")
+                    Text("Type directly with the keypad or tap a quick-adjust pill. Automatically recalculates your 7-day EMA trend and resting metabolic estimate.")
                 }
             }
             .navigationTitle("Log Weight")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    isFieldFocused = true
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(date, weightKg)
-                        dismiss()
+                        if let validWeight = parsedWeightKg {
+                            onSave(date, validWeight)
+                            dismiss()
+                        }
                     }
                     .fontWeight(.semibold)
+                    .disabled(parsedWeightKg == nil)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isFieldFocused = false }
                 }
             }
         }
+    }
+
+    private func adjustWeight(by delta: Double) {
+        let base = parsedWeightKg ?? fallbackWeightKg
+        let updated = min(250.0, max(25.0, ((base + delta) * 10).rounded() / 10.0))
+        weightText = String(format: "%.1f", updated)
     }
 }
 

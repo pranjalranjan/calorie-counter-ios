@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Guides the user through all 3 on-device Energy & Apple Health Sync tiers:
 ///  - Tier 1 (Automatic, $0): iPhone CoreMotion Pedometer (7-day steps & distance).
@@ -11,9 +12,9 @@ struct AppleHealthSyncGuideView: View {
     @State private var statusMessage: String?
 
     // Manual Apple Health entry / test sync inputs
-    @State private var manualRestingKcal: Double = 1750
-    @State private var manualActiveKcal: Double = 420
-    @State private var manualSteps: Int = 7500
+    @State private var restingText: String = "1750"
+    @State private var activeText: String = "420"
+    @State private var stepsText: String = "7500"
 
     var body: some View {
         List {
@@ -59,11 +60,12 @@ struct AppleHealthSyncGuideView: View {
 
             // Quick Manual / Test Entry
             Section {
-                Stepper("Resting Energy: \(Int(manualRestingKcal)) kcal", value: $manualRestingKcal, in: 1000...3500, step: 25)
-                Stepper("Active Energy: \(Int(manualActiveKcal)) kcal", value: $manualActiveKcal, in: 0...2500, step: 25)
-                Stepper("Steps: \(manualSteps.formatted())", value: $manualSteps, in: 0...40000, step: 500)
+                numericRow(title: "Resting Energy", text: $restingText, unit: "kcal")
+                numericRow(title: "Active Energy", text: $activeText, unit: "kcal")
+                numericRow(title: "Steps", text: $stepsText, unit: "steps")
 
                 Button {
+                    dismissKeyboard()
                     saveManualEnergy()
                 } label: {
                     Label("Save Today's Apple Health Totals", systemImage: "checkmark.circle.fill")
@@ -97,9 +99,42 @@ struct AppleHealthSyncGuideView: View {
             }
         }
         .navigationTitle("Steps & Apple Health Sync")
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { dismissKeyboard() }
+            }
+        }
         .onAppear {
-            manualRestingKcal = (container.userProfile.estimatedRestingKcal() / 25.0).rounded() * 25.0
-            manualActiveKcal = container.userProfile.defaultActiveKcal
+            let todayKey = DateKeyFormatter.dateKey(from: Date())
+            if let existing = try? container.database.fetchDailyEnergy(forDateKey: todayKey) {
+                restingText = "\(Int(existing.restingKcal.rounded()))"
+                activeText = "\(Int(existing.activeKcal.rounded()))"
+                stepsText = "\(existing.steps)"
+            } else {
+                restingText = "\(Int(container.userProfile.estimatedRestingKcal().rounded()))"
+                activeText = "\(Int(container.userProfile.defaultActiveKcal.rounded()))"
+            }
+        }
+    }
+
+    private func numericRow(title: String, text: Binding<String>, unit: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField("0", text: text)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 90)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(.tertiarySystemFill))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            Text(unit)
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+                .frame(width: 36, alignment: .leading)
         }
     }
 
@@ -122,6 +157,10 @@ struct AppleHealthSyncGuideView: View {
         .padding(.vertical, 2)
     }
 
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private func syncPedometerNow() async {
         isSyncingPedometer = true
         defer { isSyncingPedometer = false }
@@ -133,12 +172,24 @@ struct AppleHealthSyncGuideView: View {
     }
 
     private func saveManualEnergy() {
+        let cleanResting = restingText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        let cleanActive = activeText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        let cleanSteps = stepsText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let resting = max(800, min(5000, Double(cleanResting) ?? container.userProfile.estimatedRestingKcal()))
+        let active = max(0, min(5000, Double(cleanActive) ?? 0))
+        let steps = max(0, min(100_000, Int(cleanSteps) ?? 0))
+
+        restingText = "\(Int(resting.rounded()))"
+        activeText = "\(Int(active.rounded()))"
+        stepsText = "\(steps)"
+
         do {
             let saved = try container.energyEngine.ingestExternalEnergy(
                 date: Date(),
-                restingKcal: manualRestingKcal,
-                activeKcal: manualActiveKcal,
-                steps: manualSteps,
+                restingKcal: resting,
+                activeKcal: active,
+                steps: steps,
                 weightKg: nil,
                 source: .shortcuts
             )

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ProfileView: View {
     @EnvironmentObject private var container: AppContainer
@@ -129,38 +130,82 @@ struct ProfileView: View {
                             Text(sex.displayName).tag(sex)
                         }
                     }
-                    Stepper("Birth Year: \(container.userProfile.birthYear)", value: profileBinding(\.birthYear), in: 1940...2012)
-                    Stepper("Height: \(Int(container.userProfile.heightCm.rounded())) cm", value: profileBinding(\.heightCm), in: 130...220, step: 1)
-                    Stepper("Weight: \(String(format: "%.1f", container.userProfile.currentWeightKg)) kg", value: profileBinding(\.currentWeightKg), in: 35...180, step: 0.5)
-                    Stepper("Target Weight: \(String(format: "%.1f", container.userProfile.targetWeightKg)) kg", value: profileBinding(\.targetWeightKg), in: 35...180, step: 0.5)
-                    Stepper("Baseline Active Burn: \(Int(container.userProfile.defaultActiveKcal.rounded())) kcal", value: profileBinding(\.defaultActiveKcal), in: 0...1500, step: 25)
-                    Stepper("Daily Deficit Goal: \(Int(container.userProfile.targetDailyDeficitKcal.rounded())) kcal", value: profileBinding(\.targetDailyDeficitKcal), in: 0...1000, step: 50)
-                    Stepper("Protein Target: \(Int(container.userProfile.dailyProteinTargetG.rounded())) g", value: profileBinding(\.dailyProteinTargetG), in: 40...250, step: 5)
+                    ProfileIntRow(
+                        title: "Birth Year",
+                        unit: "",
+                        value: profileBinding(\.birthYear),
+                        range: 1940...2012
+                    )
+                    ProfileDoubleRow(
+                        title: "Height",
+                        unit: "cm",
+                        value: profileBinding(\.heightCm),
+                        range: 120...230,
+                        decimals: 0
+                    )
+                    ProfileDoubleRow(
+                        title: "Current Weight",
+                        unit: "kg",
+                        value: profileBinding(\.currentWeightKg),
+                        range: 25...250,
+                        decimals: 1
+                    )
+                    ProfileDoubleRow(
+                        title: "Target Weight",
+                        unit: "kg",
+                        value: profileBinding(\.targetWeightKg),
+                        range: 25...250,
+                        decimals: 1
+                    )
+                    ProfileDoubleRow(
+                        title: "Baseline Active Burn",
+                        unit: "kcal",
+                        value: profileBinding(\.defaultActiveKcal),
+                        range: 0...2500,
+                        decimals: 0
+                    )
+                    ProfileDoubleRow(
+                        title: "Daily Deficit Goal",
+                        unit: "kcal",
+                        value: profileBinding(\.targetDailyDeficitKcal),
+                        range: 0...1500,
+                        decimals: 0
+                    )
+                    ProfileDoubleRow(
+                        title: "Protein Target",
+                        unit: "g",
+                        value: profileBinding(\.dailyProteinTargetG),
+                        range: 30...300,
+                        decimals: 0
+                    )
                 }
 
                 Section {
-                    Stepper(
-                        "Katori Volume: \(Int(container.userProfile.dishwareCalibration.katoriMl.rounded())) ml",
+                    ProfileDoubleRow(
+                        title: "Katori Volume",
+                        unit: "ml",
                         value: profileBinding(\.dishwareCalibration.katoriMl),
-                        in: 80...300,
-                        step: 10
+                        range: 60...400,
+                        decimals: 0
                     )
-                    Stepper(
-                        "Dinner Plate: \(Int(container.userProfile.dishwareCalibration.plateDiameterCm.rounded())) cm",
+                    ProfileDoubleRow(
+                        title: "Dinner Plate",
+                        unit: "cm",
                         value: profileBinding(\.dishwareCalibration.plateDiameterCm),
-                        in: 20...32,
-                        step: 1
+                        range: 18...35,
+                        decimals: 0
                     )
-                    Stepper(
-                        "Homemade Roti: \(Int(container.userProfile.dishwareCalibration.rotiDefaultGrams.rounded())) g",
+                    ProfileDoubleRow(
+                        title: "Homemade Roti",
+                        unit: "g",
                         value: profileBinding(\.dishwareCalibration.rotiDefaultGrams),
-                        in: 25...60,
-                        step: 5
+                        range: 20...80,
+                        decimals: 0
                     )
                 } header: {
                     Text("Home Dishware Calibration")
                 } footer: {
-                    Text("Calibrates Gemini's visual scale anchors and deterministic katori/roti gram conversions to your actual kitchenware.")
+                    Text("Tap any number to type directly. Calibrates visual scale anchors and deterministic katori/roti gram conversions to your actual kitchenware.")
                 }
 
                 Section("Bundled Reference Nutrition DB") {
@@ -204,6 +249,19 @@ struct ProfileView: View {
                 }
             }
             .navigationTitle("Profile & Security")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil,
+                            from: nil,
+                            for: nil
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -239,6 +297,145 @@ struct ProfileView: View {
             geminiTestResult = "Connected (\(container.userProfile.geminiModel.rawValue)): \(reply)"
         } catch {
             geminiTestResult = error.localizedDescription
+        }
+    }
+}
+
+private struct ProfileDoubleRow: View {
+    let title: String
+    let unit: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let decimals: Int
+
+    @State private var text: String
+    @FocusState private var isFocused: Bool
+
+    init(title: String, unit: String, value: Binding<Double>, range: ClosedRange<Double>, decimals: Int) {
+        self.title = title
+        self.unit = unit
+        self._value = value
+        self.range = range
+        self.decimals = decimals
+        _text = State(initialValue: Self.format(value.wrappedValue, decimals: decimals))
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Spacer()
+            TextField("", text: $text)
+                .keyboardType(decimals > 0 ? .decimalPad : .numberPad)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 82)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(.tertiarySystemFill))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .focused($isFocused)
+                .onChange(of: text) { _, newText in
+                    let normalized = newText
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: ",", with: ".")
+                    if let parsed = Double(normalized), range.contains(parsed) {
+                        value = parsed
+                    }
+                }
+                .onChange(of: isFocused) { _, focused in
+                    if !focused {
+                        let normalized = text
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .replacingOccurrences(of: ",", with: ".")
+                        if let parsed = Double(normalized) {
+                            let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+                            value = clamped
+                            text = Self.format(clamped, decimals: decimals)
+                        } else {
+                            text = Self.format(value, decimals: decimals)
+                        }
+                    }
+                }
+                .onChange(of: value) { _, updated in
+                    if !isFocused {
+                        text = Self.format(updated, decimals: decimals)
+                    }
+                }
+
+            if !unit.isEmpty {
+                Text(unit)
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 30, alignment: .leading)
+            }
+        }
+    }
+
+    private static func format(_ val: Double, decimals: Int) -> String {
+        decimals > 0 ? String(format: "%.\(decimals)f", val) : "\(Int(val.rounded()))"
+    }
+}
+
+private struct ProfileIntRow: View {
+    let title: String
+    let unit: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+
+    @State private var text: String
+    @FocusState private var isFocused: Bool
+
+    init(title: String, unit: String, value: Binding<Int>, range: ClosedRange<Int>) {
+        self.title = title
+        self.unit = unit
+        self._value = value
+        self.range = range
+        _text = State(initialValue: "\(value.wrappedValue)")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Spacer()
+            TextField("", text: $text)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 82)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color(.tertiarySystemFill))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .focused($isFocused)
+                .onChange(of: text) { _, newText in
+                    if let parsed = Int(newText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                       range.contains(parsed) {
+                        value = parsed
+                    }
+                }
+                .onChange(of: isFocused) { _, focused in
+                    if !focused {
+                        if let parsed = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                            let clamped = min(range.upperBound, max(range.lowerBound, parsed))
+                            value = clamped
+                            text = "\(clamped)"
+                        } else {
+                            text = "\(value)"
+                        }
+                    }
+                }
+                .onChange(of: value) { _, updated in
+                    if !isFocused {
+                        text = "\(updated)"
+                    }
+                }
+
+            if !unit.isEmpty {
+                Text(unit)
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 30, alignment: .leading)
+            }
         }
     }
 }
