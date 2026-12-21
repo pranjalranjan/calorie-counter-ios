@@ -960,4 +960,162 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertEqual(lookupEvent.title, "Searching Indian & Swiss Nutrition DB")
         XCTAssertEqual(lookupEvent.detail, "\"charitea red\"")
     }
+
+    func testAnalyzeMealReusesPersonalStapleInstantlyWithZeroGeminiCalls() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        let peaPer100g = NutrientProfile(macros: MacroNutrients(kcal: 155, proteinG: 24, carbsG: 6, fatG: 3.5))
+        let staple = PersonalStaple(
+            id: "staple_pea_protein",
+            canonicalName: "Pea protein chunks",
+            aliases: ["pea chunks"],
+            usualContext: .homeCooked,
+            defaultQuantity: 160,
+            defaultUnit: "g",
+            defaultGrams: 160,
+            per100g: peaPer100g,
+            hasMicronutrients: false,
+            usageCount: 4
+        )
+        try db.upsertPersonalStaple(staple)
+
+        // MockGeminiAPI has ZERO responses — if Gemini were called, it would throw!
+        let mockGemini = MockGeminiAPI(responses: [])
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        // 1. Exact alias match uses usual 160 g portion with 0 API calls
+        let exactDraft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "pea chunks",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .homeCooked, countryCode: "CH"),
+                profile: UserProfile()
+            )
+        )
+        XCTAssertTrue(mockGemini.recordedCalls.isEmpty)
+        XCTAssertEqual(exactDraft.items.count, 1)
+        XCTAssertEqual(exactDraft.items[0].gramsEquivalent, 160, accuracy: 0.01)
+        XCTAssertEqual(exactDraft.items[0].computedNutrition.macros.kcal, 248.0, accuracy: 0.1)
+        XCTAssertTrue(exactDraft.toolTrace.first?.contains("local_memory_fast_path") == true)
+
+        // 2. Explicit quantity prefix ("200g pea protein chunks") scales deterministically with 0 API calls
+        let scaledDraft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "200g pea protein chunks",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .homeCooked, countryCode: "CH"),
+                profile: UserProfile()
+            )
+        )
+        XCTAssertTrue(mockGemini.recordedCalls.isEmpty)
+        XCTAssertEqual(scaledDraft.items.count, 1)
+        XCTAssertEqual(scaledDraft.items[0].gramsEquivalent, 200, accuracy: 0.01)
+        XCTAssertEqual(scaledDraft.items[0].computedNutrition.macros.kcal, 310.0, accuracy: 0.1)
+        XCTAssertEqual(scaledDraft.items[0].sourceType, .personalStaple)
+    }
+
+    func testAnalyzeMealReusesLoggedMealInSameContextAndCallsGeminiWhenContextChanges() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        let rotiPer100g = NutrientProfile(macros: MacroNutrients(kcal: 297, proteinG: 9.8, carbsG: 56.0, fatG: 3.7))
+        let dalPer100g = NutrientProfile(macros: MacroNutrients(kcal: 118, proteinG: 6.2, carbsG: 14.5, fatG: 3.8))
+        let homeMeal = MealLog(
+            id: "meal_home_dal_roti",
+            dateKey: "2026-12-20",
+            inputText: "2 rotis and 1 katori dal tadka",
+            mealContext: .homeCooked,
+            locationCountry: "CH",
+            items: [
+                MealItem(
+                    mealID: "meal_home_dal_roti",
+                    name: "Whole Wheat Roti",
+                    quantity: 2,
+                    unit: "roti",
+                    gramsEquivalent: 70,
+                    per100g: rotiPer100g,
+                    hasMicronutrientData: false,
+                    sourceType: .indb
+                ),
+                MealItem(
+                    mealID: "meal_home_dal_roti",
+                    name: "Dal Tadka",
+                    quantity: 1,
+                    unit: "katori",
+                    gramsEquivalent: 150,
+                    per100g: dalPer100g,
+                    hasMicronutrientData: false,
+                    sourceType: .indb
+                )
+            ]
+        )
+        try db.saveMeal(homeMeal)
+
+        let restaurantJSON = """
+        {
+          "mealSummary": "Restaurant Dal & Rotis",
+          "detectedContext": "restaurant",
+          "components": [
+            {
+              "name": "Restaurant Dal Tadka",
+              "matchedFoodId": null,
+              "quantity": 1,
+              "unit": "bowl",
+              "gramsEstimate": 220,
+              "oilRichness": "rich",
+              "confidence": "medium",
+              "assumptionNote": "Restaurant portion with extra ghee/butter.",
+              "fallbackPer100g": { "kcal": 145, "proteinG": 6, "carbsG": 14, "fatG": 7 },
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let mockGemini = MockGeminiAPI(
+            responses: [
+                GeminiGenerateResponse(
+                    candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(restaurantJSON)]))]
+                )
+            ]
+        )
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        // 1. Same context (Home) -> reuses previously logged 2-item meal instantly with 0 Gemini calls
+        let reusedDraft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "2 rotis and 1 katori dal tadka",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .homeCooked, countryCode: "CH"),
+                profile: UserProfile()
+            )
+        )
+        XCTAssertTrue(mockGemini.recordedCalls.isEmpty)
+        XCTAssertEqual(reusedDraft.items.count, 2)
+        XCTAssertEqual(reusedDraft.totalMacros.kcal, homeMeal.totalMacros.kcal, accuracy: 0.1)
+        XCTAssertTrue(reusedDraft.toolTrace.first?.contains("local_memory_fast_path") == true)
+
+        // 2. Different context (Restaurant) -> MUST call Gemini because restaurant portions/oil differ from home-cooked!
+        let restaurantDraft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "2 rotis and 1 katori dal tadka",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .restaurant, countryCode: "CH"),
+                profile: UserProfile()
+            )
+        )
+        XCTAssertEqual(mockGemini.recordedCalls.count, 1)
+        XCTAssertEqual(restaurantDraft.mealContext, .restaurant)
+        XCTAssertEqual(restaurantDraft.items.first?.oilRichness, .rich)
+    }
 }

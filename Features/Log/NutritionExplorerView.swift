@@ -161,11 +161,15 @@ struct NutritionExplorerView: View {
 private struct FoodDetailSheet: View {
     let item: ReferenceFoodItem
     @State private var grams: Double
+    @State private var gramsText: String
+    @FocusState private var isAmountFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
     init(item: ReferenceFoodItem) {
         self.item = item
-        _grams = State(initialValue: item.defaultServing.grams)
+        let initial = item.defaultServing.grams
+        _grams = State(initialValue: initial)
+        _gramsText = State(initialValue: "\(Int(initial.rounded()))")
     }
 
     var body: some View {
@@ -177,7 +181,9 @@ private struct FoodDetailSheet: View {
                         HStack(spacing: 8) {
                             ForEach(item.servings) { serving in
                                 Button(serving.label) {
+                                    isAmountFocused = false
                                     grams = serving.grams
+                                    gramsText = "\(Int(serving.grams.rounded()))"
                                 }
                                 .buttonStyle(.bordered)
                                 .tint(abs(grams - serving.grams) < 0.5 ? .accentColor : .secondary)
@@ -185,7 +191,45 @@ private struct FoodDetailSheet: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    Stepper("Amount: \(Int(grams.rounded())) g / ml", value: $grams, in: 5...2000, step: 5)
+                    HStack(spacing: 6) {
+                        Text("Amount")
+                        Spacer()
+                        TextField("100", text: $gramsText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 82)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color(.tertiarySystemFill))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .focused($isAmountFocused)
+                            .onChange(of: gramsText) { _, newText in
+                                let normalized = newText
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .replacingOccurrences(of: ",", with: ".")
+                                if let parsed = Double(normalized), (5...2000).contains(parsed) {
+                                    grams = parsed
+                                }
+                            }
+                            .onChange(of: isAmountFocused) { _, focused in
+                                if !focused {
+                                    let normalized = gramsText
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                        .replacingOccurrences(of: ",", with: ".")
+                                    if let parsed = Double(normalized) {
+                                        let clamped = min(2000, max(5, parsed))
+                                        grams = clamped
+                                        gramsText = "\(Int(clamped.rounded()))"
+                                    } else {
+                                        gramsText = "\(Int(grams.rounded()))"
+                                    }
+                                }
+                            }
+                        Text("g / ml")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
                 }
 
                 Section("Macros (Calculated Deterministically)") {
@@ -239,11 +283,16 @@ private struct FoodDetailSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(item.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isAmountFocused = false }
                 }
             }
         }
