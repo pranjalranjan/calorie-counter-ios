@@ -18,6 +18,8 @@ struct MealCaptureView: View {
     @State private var locationContext: ResolvedMealLocation = ResolvedMealLocation(mealContext: .homeCooked)
     @State private var isResolvingLocation = false
     @State private var isEditingContext = false
+    @State private var hasManualContextOverride = false
+    @State private var hasManualCountryOverride = false
 
     @State private var quickStaples: [PersonalStaple] = []
     @State private var isAnalyzing = false
@@ -54,7 +56,9 @@ struct MealCaptureView: View {
                     }
 
                     locationContextBar
+                        .zIndex(2)
                     photoComposerCard
+                        .zIndex(1)
                     textComposerCard
                     analyzeButtonsSection
 
@@ -146,7 +150,7 @@ struct MealCaptureView: View {
                     Text("Add Gemini API Key to Enable AI Analysis")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Stored strictly in iOS Keychain. You can still log manually from the 2,020 bundled foods below.")
+                    Text("Stored strictly in iOS Keychain. Saved meals and Personal Staples still work offline.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
@@ -166,7 +170,10 @@ struct MealCaptureView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button {
-                    withAnimation { isEditingContext.toggle() }
+                    dismissKeyboard()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isEditingContext.toggle()
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: locationContext.mealContext.systemImage)
@@ -188,13 +195,15 @@ struct MealCaptureView: View {
                     .background(Color.accentColor.opacity(0.12))
                     .foregroundStyle(Color.accentColor)
                     .clipShape(Capsule())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
 
                 Spacer()
 
                 Button {
-                    Task { await refreshLocationContext(photoData: rawImageData) }
+                    dismissKeyboard()
+                    Task { await refreshLocationContext(photoData: rawImageData, forceResetOverrides: true) }
                 } label: {
                     if isResolvingLocation {
                         ProgressView()
@@ -205,14 +214,28 @@ struct MealCaptureView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Refresh location context")
             }
 
             if isEditingContext {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Meal Setting", selection: $locationContext.mealContext) {
+                    Picker(
+                        "Meal Setting",
+                        selection: Binding(
+                            get: { locationContext.mealContext },
+                            set: { newContext in
+                                hasManualContextOverride = true
+                                if locationContext.mealContext != newContext {
+                                    locationContext.mealContext = newContext
+                                    locationContext.venueName = nil
+                                    locationContext.placeLabel = nil
+                                }
+                            }
+                        )
+                    ) {
                         ForEach(MealContext.allCases) { ctx in
-                            Text(ctx.displayName).tag(ctx)
+                            Text(shortContextLabel(for: ctx)).tag(ctx)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -221,7 +244,16 @@ struct MealCaptureView: View {
                         Text("Region / Market:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Picker("Region", selection: $locationContext.countryCode) {
+                        Picker(
+                            "Region",
+                            selection: Binding(
+                                get: { locationContext.countryCode },
+                                set: { newCountry in
+                                    hasManualCountryOverride = true
+                                    locationContext.countryCode = newCountry
+                                }
+                            )
+                        ) {
                             Text("Switzerland (CH)").tag("CH")
                             Text("India (IN)").tag("IN")
                             Text("Germany (DE)").tag("DE")
@@ -238,18 +270,33 @@ struct MealCaptureView: View {
         }
     }
 
+    private func shortContextLabel(for context: MealContext) -> String {
+        switch context {
+        case .homeCooked: return "Home"
+        case .officeCafeteria: return "Office"
+        case .restaurant: return "Restaurant"
+        case .packaged: return "Packaged"
+        }
+    }
+
     // MARK: - Photo & Text Composer
 
     private var photoComposerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let previewImage {
                 ZStack(alignment: .topTrailing) {
-                    Image(uiImage: previewImage)
-                        .resizable()
-                        .scaledToFill()
+                    Color.clear
                         .frame(maxWidth: .infinity)
                         .frame(height: 210)
+                        .overlay {
+                            Image(uiImage: previewImage)
+                                .resizable()
+                                .scaledToFill()
+                                .allowsHitTesting(false)
+                        }
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .contentShape(RoundedRectangle(cornerRadius: 14))
 
                     Button {
                         clearPhoto()
@@ -470,19 +517,33 @@ struct MealCaptureView: View {
         inputText = ""
         clearPhoto()
         analysisError = nil
+        hasManualContextOverride = false
+        hasManualCountryOverride = false
     }
 
-    private func refreshLocationContext(photoData: Data?) async {
+    private func refreshLocationContext(photoData: Data?, forceResetOverrides: Bool = false) async {
+        if forceResetOverrides {
+            hasManualContextOverride = false
+            hasManualCountryOverride = false
+        }
         isResolvingLocation = true
         defer { isResolvingLocation = false }
 
         let savedPlaces = (try? container.database.fetchSavedPlaces()) ?? []
-        let resolved = await container.locationService.resolveContext(
+        var resolved = await container.locationService.resolveContext(
             forPhotoData: photoData,
             fallbackCountry: container.userProfile.defaultCountry,
             savedPlaces: savedPlaces,
             useLiveGPSIfNoEXIF: true
         )
+        if hasManualContextOverride {
+            resolved.mealContext = locationContext.mealContext
+            resolved.venueName = locationContext.venueName
+            resolved.placeLabel = locationContext.placeLabel
+        }
+        if hasManualCountryOverride {
+            resolved.countryCode = locationContext.countryCode
+        }
         locationContext = resolved
     }
 

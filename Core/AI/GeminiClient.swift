@@ -85,9 +85,20 @@ public struct GeminiContent: Codable, Sendable {
     public let role: String?
     public let parts: [GeminiPart]
 
+    enum CodingKeys: String, CodingKey {
+        case role
+        case parts
+    }
+
     public init(role: String? = "user", parts: [GeminiPart]) {
         self.role = role
         self.parts = parts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.role = try container.decodeIfPresent(String.self, forKey: .role)
+        self.parts = try container.decodeIfPresent([GeminiPart].self, forKey: .parts) ?? []
     }
 }
 
@@ -96,6 +107,7 @@ public struct GeminiPart: Codable, Sendable {
     public let inlineData: GeminiInlineData?
     public let functionCall: GeminiFunctionCall?
     public let functionResponse: GeminiFunctionResponse?
+    public let thought: Bool?
     public let thoughtSignature: String?
 
     public init(
@@ -103,12 +115,14 @@ public struct GeminiPart: Codable, Sendable {
         inlineData: GeminiInlineData? = nil,
         functionCall: GeminiFunctionCall? = nil,
         functionResponse: GeminiFunctionResponse? = nil,
+        thought: Bool? = nil,
         thoughtSignature: String? = nil
     ) {
         self.text = text
         self.inlineData = inlineData
         self.functionCall = functionCall
         self.functionResponse = functionResponse
+        self.thought = thought
         self.thoughtSignature = thoughtSignature
     }
 
@@ -213,12 +227,27 @@ public struct GeminiGenerateResponse: Decodable, Sendable {
         self.candidates = candidates
     }
 
+    /// Concatenates non-thought text parts from the primary candidate, returning `nil` if empty.
     public var firstText: String? {
-        candidates?.first?.content?.parts.compactMap { $0.text }.joined(separator: "\n")
+        guard let parts = candidates?.first?.content?.parts else { return nil }
+        let nonThoughtTexts = parts
+            .filter { $0.thought != true }
+            .compactMap { $0.text }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !nonThoughtTexts.isEmpty else { return nil }
+        return nonThoughtTexts.joined(separator: "\n")
     }
 
     public var firstFunctionCalls: [GeminiFunctionCall] {
         candidates?.first?.content?.parts.compactMap { $0.functionCall } ?? []
+    }
+
+    public var firstFinishReason: String? {
+        candidates?.first?.finishReason
+    }
+
+    public var firstFinishMessage: String? {
+        candidates?.first?.finishMessage
     }
 
     public var groundingURLs: [String] {
@@ -228,10 +257,19 @@ public struct GeminiGenerateResponse: Decodable, Sendable {
 
 public struct GeminiCandidate: Decodable, Sendable {
     public let content: GeminiContent?
+    public let finishReason: String?
+    public let finishMessage: String?
     public let groundingMetadata: GeminiGroundingMetadata?
 
-    public init(content: GeminiContent?, groundingMetadata: GeminiGroundingMetadata? = nil) {
+    public init(
+        content: GeminiContent?,
+        finishReason: String? = nil,
+        finishMessage: String? = nil,
+        groundingMetadata: GeminiGroundingMetadata? = nil
+    ) {
         self.content = content
+        self.finishReason = finishReason
+        self.finishMessage = finishMessage
         self.groundingMetadata = groundingMetadata
     }
 }

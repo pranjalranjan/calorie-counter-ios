@@ -112,7 +112,7 @@ public enum AppConfig {
 
     public enum API {
         public static let geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-        public static let geminiTimeoutSeconds: TimeInterval = 60
+        public static let geminiTimeoutSeconds: TimeInterval = 90
         public static let nutritionSearchTimeoutSeconds: TimeInterval = 12
         public static let openFoodFactsUserAgent = "CalorieCounteriOS/0.1 (personal nutrition tracker)"
         public static let usdaSearchEndpoint = "https://api.nal.usda.gov/fdc/v1/foods/search"
@@ -134,7 +134,8 @@ public enum AppConfig {
     }
 
     public enum Agent {
-        public static let maxToolCallRounds: Int = 5
+        public static let maxToolCallRounds: Int = 8
+        public static let maxCatalogItemsInFinalization: Int = 40
         public static let maxSimilarMealsToRetrieve: Int = 3
         public static let maxVisualReferenceThumbnails: Int = 2
         public static let visualReferenceMinSimilarity: Float = 0.78

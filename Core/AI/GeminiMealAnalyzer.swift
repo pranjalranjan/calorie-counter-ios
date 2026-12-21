@@ -216,98 +216,29 @@ public final class GeminiMealAnalyzer: Sendable {
             userParts.append(.jpeg(preparedJPEG))
         }
 
-        // 3. Multi-turn Gemini tool-calling loop
+        // 3. Multi-turn Gemini tool-calling loop with guaranteed clean JSON finalization recovery
         let model = request.profile.geminiModel
         let thinking = model.normalizedThinkingLevel(request.profile.thinkingLevel)
-        let toolDefs: [GeminiTool] = [.functions(Self.toolDeclarations())]
-
-        var conversation: [GeminiContent] = [GeminiContent(role: "user", parts: userParts)]
         var resolvedCatalog: [String: ReferenceFoodItem] = [:]
         var toolTrace: [String] = []
-        var finalRawText: String?
 
-        for round in 0..<AppConfig.Agent.maxToolCallRounds {
-            try Task.checkCancellation()
-            if round == 0 {
-                let memoryHint = similarMeals.isEmpty
-                    ? "Reasoning about portions for \(request.locationContext.mealContext.displayName)"
-                    : "Anchored with \(similarMeals.count) similar past meal\(similarMeals.count == 1 ? "" : "s")"
-                onProgress?(
-                    MealAnalysisProgress(
-                        stage: .identifyingComponents,
-                        title: "Identifying ingredients & portions...",
-                        detail: memoryHint
-                    )
-                )
-            } else {
-                onProgress?(
-                    MealAnalysisProgress(
-                        stage: .identifyingComponents,
-                        title: "Reviewing verified nutrition matches...",
-                        detail: "\(resolvedCatalog.count) database record\(resolvedCatalog.count == 1 ? "" : "s") gathered"
-                    )
-                )
-            }
+        let memoryHint = similarMeals.isEmpty
+            ? "Reasoning about portions for \(request.locationContext.mealContext.displayName)"
+            : "Anchored with \(similarMeals.count) similar past meal\(similarMeals.count == 1 ? "" : "s")"
 
-            let allowTools = (round < AppConfig.Agent.maxToolCallRounds - 1)
-            let response = try await gemini.generateContent(
-                model: model,
-                systemInstruction: systemInstruction,
-                contents: conversation,
-                tools: allowTools ? toolDefs : nil,
-                generationConfig: GeminiGenerationConfig(
-                    temperature: AppConfig.Agent.analysisTemperature,
-                    thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
-                )
-            )
-
-            try Task.checkCancellation()
-            let functionCalls = response.firstFunctionCalls
-            if !functionCalls.isEmpty && allowTools {
-                // Preserve full model turn (including thoughtSignature) per Gemini 3/4 tool-calling spec
-                if let modelContent = response.candidates?.first?.content {
-                    conversation.append(modelContent)
-                }
-
-                var responseParts: [GeminiPart] = []
-                for call in functionCalls {
-                    try Task.checkCancellation()
-                    let queryHint = call.args?["query"]?.stringValue ?? ""
-                    let toolTitle = ToolName(rawValue: call.name)?.progressLabel ?? "Looking up nutrition data"
-                    onProgress?(
-                        MealAnalysisProgress(
-                            stage: .lookingUpNutrition,
-                            title: toolTitle,
-                            detail: queryHint.isEmpty ? nil : "\"\(queryHint)\""
-                        )
-                    )
-
-                    let (payload, items, traceEntry) = await executeToolCall(
-                        call,
-                        defaultCountry: request.locationContext.countryCode,
-                        dietType: request.profile.dietType,
-                        model: model,
-                        thinkingLevel: thinking
-                    )
-                    for item in items {
-                        resolvedCatalog[item.id] = item
-                    }
-                    toolTrace.append(traceEntry)
-                    responseParts.append(
-                        GeminiPart(
-                            functionResponse: GeminiFunctionResponse(
-                                name: call.name,
-                                response: payload
-                            )
-                        )
-                    )
-                }
-                conversation.append(GeminiContent(role: "user", parts: responseParts))
-            } else {
-                finalRawText = response.firstText
-                break
-            }
-        }
+        let loopResult = try await runGroundedMealLoop(
+            initialUserParts: userParts,
+            systemInstruction: systemInstruction,
+            resolvedCatalog: &resolvedCatalog,
+            toolTrace: &toolTrace,
+            tracePrefix: "",
+            defaultCountry: request.locationContext.countryCode,
+            dietType: request.profile.dietType,
+            model: model,
+            thinking: thinking,
+            initialRoundHint: memoryHint,
+            onProgress: onProgress
+        )
 
         try Task.checkCancellation()
         onProgress?(
@@ -318,15 +249,8 @@ public final class GeminiMealAnalyzer: Sendable {
             )
         )
 
-        guard let rawText = finalRawText, !rawText.isEmpty else {
-            throw MealAnalyzerError.invalidAnalysisPayload("Model returned no final meal JSON.")
-        }
-
-        let jsonPayload = Self.extractJSONObject(from: rawText)
-        guard let data = jsonPayload.data(using: .utf8),
-              let dto = try? JSONDecoder().decode(MealAnalysisResponseDTO.self, from: data) else {
-            throw MealAnalyzerError.invalidAnalysisPayload("Malformed JSON structure.")
-        }
+        let dto = loopResult.dto
+        let jsonPayload = loopResult.jsonPayload
 
         // 4. Deterministic guardrail verification & exact macro/micronutrient computation
         let effectiveContext = dto.detectedContext
@@ -438,70 +362,21 @@ public final class GeminiMealAnalyzer: Sendable {
 
         let model = profile.geminiModel
         let thinking = model.normalizedThinkingLevel(profile.thinkingLevel)
-        let toolDefs: [GeminiTool] = [.functions(Self.toolDeclarations())]
-
-        var conversation: [GeminiContent] = [GeminiContent(role: "user", parts: [.text(userPrompt)])]
         var toolTrace = currentDraft.toolTrace
-        var finalRawText: String?
 
-        for round in 0..<AppConfig.Agent.maxToolCallRounds {
-            try Task.checkCancellation()
-            let allowTools = (round < AppConfig.Agent.maxToolCallRounds - 1)
-            let response = try await gemini.generateContent(
-                model: model,
-                systemInstruction: systemInstruction,
-                contents: conversation,
-                tools: allowTools ? toolDefs : nil,
-                generationConfig: GeminiGenerationConfig(
-                    temperature: AppConfig.Agent.analysisTemperature,
-                    thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
-                )
-            )
-
-            try Task.checkCancellation()
-            let functionCalls = response.firstFunctionCalls
-            if !functionCalls.isEmpty && allowTools {
-                if let modelContent = response.candidates?.first?.content {
-                    conversation.append(modelContent)
-                }
-                var responseParts: [GeminiPart] = []
-                for call in functionCalls {
-                    try Task.checkCancellation()
-                    let queryHint = call.args?["query"]?.stringValue ?? ""
-                    let toolTitle = ToolName(rawValue: call.name)?.progressLabel ?? "Looking up nutrition data"
-                    onProgress?(
-                        MealAnalysisProgress(
-                            stage: .lookingUpNutrition,
-                            title: toolTitle,
-                            detail: queryHint.isEmpty ? nil : "\"\(queryHint)\""
-                        )
-                    )
-                    let (payload, items, traceEntry) = await executeToolCall(
-                        call,
-                        defaultCountry: currentDraft.locationCountry,
-                        dietType: profile.dietType,
-                        model: model,
-                        thinkingLevel: thinking
-                    )
-                    for item in items {
-                        resolvedCatalog[item.id] = item
-                    }
-                    toolTrace.append("refine:\(traceEntry)")
-                    responseParts.append(
-                        GeminiPart(
-                            functionResponse: GeminiFunctionResponse(
-                                name: call.name,
-                                response: payload
-                            )
-                        )
-                    )
-                }
-                conversation.append(GeminiContent(role: "user", parts: responseParts))
-            } else {
-                finalRawText = response.firstText
-                break
-            }
-        }
+        let loopResult = try await runGroundedMealLoop(
+            initialUserParts: [.text(userPrompt)],
+            systemInstruction: systemInstruction,
+            resolvedCatalog: &resolvedCatalog,
+            toolTrace: &toolTrace,
+            tracePrefix: "refine:",
+            defaultCountry: currentDraft.locationCountry,
+            dietType: profile.dietType,
+            model: model,
+            thinking: thinking,
+            initialRoundHint: nil,
+            onProgress: onProgress
+        )
 
         try Task.checkCancellation()
         onProgress?(
@@ -512,15 +387,7 @@ public final class GeminiMealAnalyzer: Sendable {
             )
         )
 
-        guard let rawText = finalRawText, !rawText.isEmpty else {
-            throw MealAnalyzerError.invalidAnalysisPayload("Model returned no refined meal JSON.")
-        }
-
-        let jsonPayload = Self.extractJSONObject(from: rawText)
-        guard let data = jsonPayload.data(using: .utf8),
-              let dto = try? JSONDecoder().decode(MealAnalysisResponseDTO.self, from: data) else {
-            throw MealAnalyzerError.invalidAnalysisPayload("Malformed refined JSON structure.")
-        }
+        let dto = loopResult.dto
 
         let effectiveContext = dto.detectedContext
             .flatMap { MealContext(rawValue: $0.lowercased()) }
@@ -563,6 +430,228 @@ public final class GeminiMealAnalyzer: Sendable {
             aiInitialProposalJSON: currentDraft.aiInitialProposalJSON,
             toolTrace: toolTrace
         )
+    }
+
+    // MARK: - Grounded Multi-Turn Tool Loop & JSON Finalization Recovery
+
+    private struct GroundedLoopResult {
+        let dto: MealAnalysisResponseDTO
+        let jsonPayload: String
+    }
+
+    /// Executes the multi-turn Gemini tool-calling loop while ALWAYS keeping `tools` attached to avoid
+    /// tool/history wire mismatches. If the loop exhausts rounds or returns empty / non-JSON output
+    /// (e.g., `MALFORMED_FUNCTION_CALL` or thought-only response on a complex multi-ingredient photo),
+    /// it runs a clean tool-free JSON finalization turn with `responseMimeType: "application/json"`.
+    private func runGroundedMealLoop(
+        initialUserParts: [GeminiPart],
+        systemInstruction: String,
+        resolvedCatalog: inout [String: ReferenceFoodItem],
+        toolTrace: inout [String],
+        tracePrefix: String,
+        defaultCountry: String,
+        dietType: DietaryType,
+        model: GeminiModel,
+        thinking: GeminiThinkingLevel,
+        initialRoundHint: String?,
+        onProgress: (@Sendable (MealAnalysisProgress) -> Void)?
+    ) async throws -> GroundedLoopResult {
+        let toolDefs: [GeminiTool] = [.functions(Self.toolDeclarations())]
+        var conversation: [GeminiContent] = [GeminiContent(role: "user", parts: initialUserParts)]
+        var lastFinishReason: String?
+        var lastFinishMessage: String?
+
+        for round in 0..<AppConfig.Agent.maxToolCallRounds {
+            try Task.checkCancellation()
+            if let initialRoundHint {
+                if round == 0 {
+                    onProgress?(
+                        MealAnalysisProgress(
+                            stage: .identifyingComponents,
+                            title: "Identifying ingredients & portions...",
+                            detail: initialRoundHint
+                        )
+                    )
+                } else {
+                    onProgress?(
+                        MealAnalysisProgress(
+                            stage: .identifyingComponents,
+                            title: "Reviewing verified nutrition matches...",
+                            detail: "\(resolvedCatalog.count) database record\(resolvedCatalog.count == 1 ? "" : "s") gathered"
+                        )
+                    )
+                }
+            }
+
+            let response = try await gemini.generateContent(
+                model: model,
+                systemInstruction: systemInstruction,
+                contents: conversation,
+                tools: toolDefs,
+                generationConfig: GeminiGenerationConfig(
+                    temperature: AppConfig.Agent.analysisTemperature,
+                    thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
+                )
+            )
+
+            try Task.checkCancellation()
+            lastFinishReason = response.firstFinishReason ?? lastFinishReason
+            lastFinishMessage = response.firstFinishMessage ?? lastFinishMessage
+
+            let functionCalls = response.firstFunctionCalls
+            if !functionCalls.isEmpty {
+                // Preserve full model turn (including thought & thoughtSignature) per Gemini 3/4 spec
+                if let modelContent = response.candidates?.first?.content {
+                    conversation.append(modelContent)
+                }
+
+                var responseParts: [GeminiPart] = []
+                for call in functionCalls {
+                    try Task.checkCancellation()
+                    let queryHint = call.args?["query"]?.stringValue ?? ""
+                    let toolTitle = ToolName(rawValue: call.name)?.progressLabel ?? "Looking up nutrition data"
+                    onProgress?(
+                        MealAnalysisProgress(
+                            stage: .lookingUpNutrition,
+                            title: toolTitle,
+                            detail: queryHint.isEmpty ? nil : "\"\(queryHint)\""
+                        )
+                    )
+
+                    let (payload, items, traceEntry) = await executeToolCall(
+                        call,
+                        defaultCountry: defaultCountry,
+                        dietType: dietType,
+                        model: model,
+                        thinkingLevel: thinking
+                    )
+                    for item in items {
+                        resolvedCatalog[item.id] = item
+                    }
+                    toolTrace.append("\(tracePrefix)\(traceEntry)")
+                    responseParts.append(
+                        GeminiPart(
+                            functionResponse: GeminiFunctionResponse(
+                                name: call.name,
+                                response: payload
+                            )
+                        )
+                    )
+                }
+                conversation.append(GeminiContent(role: "user", parts: responseParts))
+            } else {
+                if let rawText = response.firstText,
+                   let decoded = Self.decodeMealDTO(from: rawText) {
+                    return decoded
+                }
+                // Model returned empty text, MALFORMED_FUNCTION_CALL, thought-only parts, or malformed JSON;
+                // break cleanly into the dedicated tool-free JSON finalization turn below.
+                break
+            }
+        }
+
+        // Dedicated clean tool-free JSON finalization recovery turn (guaranteed structured JSON output)
+        return try await synthesizeFinalMealJSON(
+            initialUserParts: initialUserParts,
+            systemInstruction: systemInstruction,
+            resolvedCatalog: resolvedCatalog,
+            toolTrace: &toolTrace,
+            tracePrefix: tracePrefix,
+            model: model,
+            thinking: thinking,
+            priorFinishReason: lastFinishReason,
+            priorFinishMessage: lastFinishMessage,
+            onProgress: onProgress
+        )
+    }
+
+    private func synthesizeFinalMealJSON(
+        initialUserParts: [GeminiPart],
+        systemInstruction: String,
+        resolvedCatalog: [String: ReferenceFoodItem],
+        toolTrace: inout [String],
+        tracePrefix: String,
+        model: GeminiModel,
+        thinking: GeminiThinkingLevel,
+        priorFinishReason: String?,
+        priorFinishMessage: String?,
+        onProgress: (@Sendable (MealAnalysisProgress) -> Void)?
+    ) async throws -> GroundedLoopResult {
+        try Task.checkCancellation()
+        onProgress?(
+            MealAnalysisProgress(
+                stage: .calculatingNutrition,
+                title: "Finalizing meal breakdown...",
+                detail: resolvedCatalog.isEmpty
+                    ? "Structuring final nutrition JSON"
+                    : "\(resolvedCatalog.count) verified record\(resolvedCatalog.count == 1 ? "" : "s") ready"
+            )
+        )
+
+        let catalogSummary = Self.formatResolvedCatalogForFinalization(resolvedCatalog)
+        var finalUserParts = initialUserParts
+        finalUserParts.append(.text(Prompts.mealAnalysisFinalizationUserPrompt(catalogSummary: catalogSummary)))
+
+        let finalResponse = try await gemini.generateContent(
+            model: model,
+            systemInstruction: systemInstruction,
+            contents: [GeminiContent(role: "user", parts: finalUserParts)],
+            tools: nil,
+            generationConfig: GeminiGenerationConfig(
+                temperature: AppConfig.Agent.analysisTemperature,
+                responseMimeType: "application/json",
+                thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
+            )
+        )
+
+        try Task.checkCancellation()
+        if let rawText = finalResponse.firstText,
+           let decoded = Self.decodeMealDTO(from: rawText) {
+            toolTrace.append("\(tracePrefix)finalization_json_synthesis")
+            return decoded
+        }
+
+        let finishReason = finalResponse.firstFinishReason ?? priorFinishReason
+        let finishMessage = finalResponse.firstFinishMessage ?? priorFinishMessage
+        var diagnosticParts: [String] = []
+        if let finishReason, !finishReason.isEmpty {
+            diagnosticParts.append("finishReason=\(finishReason)")
+        }
+        if let finishMessage, !finishMessage.isEmpty {
+            diagnosticParts.append(finishMessage)
+        }
+        let suffix = diagnosticParts.isEmpty ? "" : " (\(diagnosticParts.joined(separator: ": ")))"
+
+        if finalResponse.firstText == nil {
+            throw MealAnalyzerError.invalidAnalysisPayload("Model returned no final meal JSON\(suffix).")
+        } else {
+            throw MealAnalyzerError.invalidAnalysisPayload("Malformed JSON structure\(suffix).")
+        }
+    }
+
+    private static func formatResolvedCatalogForFinalization(_ catalog: [String: ReferenceFoodItem]) -> String {
+        guard !catalog.isEmpty else { return "" }
+        let sortedItems = catalog.values
+            .sorted { $0.id < $1.id }
+            .prefix(AppConfig.Agent.maxCatalogItemsInFinalization)
+
+        return sortedItems.map { item in
+            let m = item.per100g.macros
+            let serving = item.defaultServing
+            return "- id: \"\(item.id)\" | name: \"\(item.name)\" | source: \(item.source.badgeLabel) | " +
+                "per100g: \(Int(m.kcal.rounded())) kcal (P \(String(format: "%.1f", m.proteinG))g, " +
+                "C \(String(format: "%.1f", m.carbsG))g, F \(String(format: "%.1f", m.fatG))g) | " +
+                "defaultServing: \(serving.label) (\(Int(serving.grams.rounded()))g)"
+        }.joined(separator: "\n")
+    }
+
+    private static func decodeMealDTO(from rawText: String) -> GroundedLoopResult? {
+        let jsonPayload = extractJSONObject(from: rawText)
+        guard let data = jsonPayload.data(using: .utf8),
+              let dto = try? JSONDecoder().decode(MealAnalysisResponseDTO.self, from: data) else {
+            return nil
+        }
+        return GroundedLoopResult(dto: dto, jsonPayload: jsonPayload)
     }
 
     // MARK: - Tool Dispatch
