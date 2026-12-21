@@ -335,7 +335,9 @@ struct TodayView: View {
                                     .resizable()
                                     .scaledToFill()
                                     .frame(width: 48, height: 48)
+                                    .clipped()
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .contentShape(RoundedRectangle(cornerRadius: 8))
                             } else {
                                 Image(systemName: meal.mealContext.systemImage)
                                     .font(.title3)

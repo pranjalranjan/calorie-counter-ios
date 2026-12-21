@@ -443,7 +443,9 @@ struct ReportsView: View {
                                             .resizable()
                                             .scaledToFill()
                                             .frame(width: 44, height: 44)
+                                            .clipped()
                                             .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            .contentShape(RoundedRectangle(cornerRadius: 8))
                                     } else {
                                         Image(systemName: meal.mealContext.systemImage)
                                             .foregroundStyle(Color.accentColor)
