@@ -543,6 +543,7 @@ private struct QuickWeightEntrySheet: View {
                     Text("Type directly with the keypad or tap a quick-adjust pill. Automatically recalculates your 7-day EMA trend and resting metabolic estimate.")
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Log Weight")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {

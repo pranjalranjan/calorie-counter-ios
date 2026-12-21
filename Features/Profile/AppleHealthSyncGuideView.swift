@@ -98,6 +98,7 @@ struct AppleHealthSyncGuideView: View {
                 }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Steps & Apple Health Sync")
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {

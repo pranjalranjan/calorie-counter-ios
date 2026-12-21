@@ -234,11 +234,14 @@ struct PersonalMemoryView: View {
 
 private struct EditStapleSheet: View {
     @State private var staple: PersonalStaple
+    @State private var gramsText: String
+    @FocusState private var isGramsFocused: Bool
     let onSave: (PersonalStaple) -> Void
     @Environment(\.dismiss) private var dismiss
 
     init(staple: PersonalStaple, onSave: @escaping (PersonalStaple) -> Void) {
         _staple = State(initialValue: staple)
+        _gramsText = State(initialValue: "\(Int(staple.defaultGrams.rounded()))")
         self.onSave = onSave
     }
 
@@ -252,12 +255,36 @@ private struct EditStapleSheet: View {
                             Text(ctx.displayName).tag(ctx)
                         }
                     }
-                    Stepper(
-                        "Usual Portion: \(Int(staple.defaultGrams.rounded())) g",
-                        value: $staple.defaultGrams,
-                        in: 5...1500,
-                        step: 5
-                    )
+                    HStack(spacing: 6) {
+                        Text("Usual Portion")
+                        Spacer()
+                        TextField("100", text: $gramsText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 82)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color(.tertiarySystemFill))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .focused($isGramsFocused)
+                            .onChange(of: gramsText) { _, newText in
+                                let normalized = newText
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .replacingOccurrences(of: ",", with: ".")
+                                if let parsed = Double(normalized), (5...1500).contains(parsed) {
+                                    staple.defaultGrams = parsed
+                                }
+                            }
+                            .onChange(of: isGramsFocused) { _, focused in
+                                if !focused {
+                                    commitGrams()
+                                }
+                            }
+                        Text("g")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
                     TextField("Default Unit (e.g. pack, bowl, g, bottle)", text: $staple.defaultUnit)
                 }
 
@@ -269,6 +296,7 @@ private struct EditStapleSheet: View {
                     LabeledContent("Fat", value: String(format: "%.1f g", scaled.macros.fatG))
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit Staple")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -277,12 +305,30 @@ private struct EditStapleSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        commitGrams()
                         onSave(staple)
                         dismiss()
                     }
                     .disabled(staple.canonicalName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { isGramsFocused = false }
+                }
             }
+        }
+    }
+
+    private func commitGrams() {
+        let normalized = gramsText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        if let parsed = Double(normalized) {
+            let clamped = min(1500, max(5, parsed))
+            staple.defaultGrams = clamped
+            gramsText = "\(Int(clamped.rounded()))"
+        } else {
+            gramsText = "\(Int(staple.defaultGrams.rounded()))"
         }
     }
 }

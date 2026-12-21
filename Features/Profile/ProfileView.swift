@@ -26,6 +26,8 @@ struct ProfileView: View {
                         .textContentType(.password)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .submitLabel(.done)
+                        .onSubmit { dismissKeyboard() }
 
                     HStack {
                         Button("Save to Keychain") {
@@ -37,6 +39,7 @@ struct ProfileView: View {
 
                         if container.hasGeminiKey {
                             Button("Remove", role: .destructive) {
+                                dismissKeyboard()
                                 try? container.keychain.delete(.geminiAPIKey)
                                 container.refreshKeychainState()
                                 geminiTestResult = nil
@@ -47,6 +50,7 @@ struct ProfileView: View {
 
                     if container.hasGeminiKey {
                         Button {
+                            dismissKeyboard()
                             Task { await testGemini() }
                         } label: {
                             HStack {
@@ -130,12 +134,11 @@ struct ProfileView: View {
                             Text(sex.displayName).tag(sex)
                         }
                     }
-                    ProfileIntRow(
-                        title: "Birth Year",
-                        unit: "",
-                        value: profileBinding(\.birthYear),
-                        range: 1940...2012
-                    )
+                    Picker("Birth Year", selection: profileBinding(\.birthYear)) {
+                        ForEach((1940...2012).reversed(), id: \.self) { year in
+                            Text(verbatim: "\(year)").tag(year)
+                        }
+                    }
                     ProfileDoubleRow(
                         title: "Height",
                         unit: "cm",
@@ -234,7 +237,10 @@ struct ProfileView: View {
                         SecureField("Optional USDA FDC key", text: $usdaKeyInput)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
+                            .submitLabel(.done)
+                            .onSubmit { dismissKeyboard() }
                         Button("Save Optional USDA Key") {
+                            dismissKeyboard()
                             do {
                                 try container.keychain.save(usdaKeyInput, for: .usdaAPIKey)
                                 usdaKeyInput = ""
@@ -248,21 +254,24 @@ struct ProfileView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Profile & Security")
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Done") {
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil,
-                            from: nil,
-                            for: nil
-                        )
-                    }
+                    Button("Done") { dismissKeyboard() }
                 }
             }
         }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
     }
 
     private func profileBinding<T>(_ keyPath: WritableKeyPath<UserProfile, T>) -> Binding<T> {
@@ -277,6 +286,7 @@ struct ProfileView: View {
     }
 
     private func saveGeminiKey() {
+        dismissKeyboard()
         do {
             try container.keychain.save(geminiKeyInput, for: .geminiAPIKey)
             geminiKeyInput = ""
@@ -373,69 +383,5 @@ private struct ProfileDoubleRow: View {
 
     private static func format(_ val: Double, decimals: Int) -> String {
         decimals > 0 ? String(format: "%.\(decimals)f", val) : "\(Int(val.rounded()))"
-    }
-}
-
-private struct ProfileIntRow: View {
-    let title: String
-    let unit: String
-    @Binding var value: Int
-    let range: ClosedRange<Int>
-
-    @State private var text: String
-    @FocusState private var isFocused: Bool
-
-    init(title: String, unit: String, value: Binding<Int>, range: ClosedRange<Int>) {
-        self.title = title
-        self.unit = unit
-        self._value = value
-        self.range = range
-        _text = State(initialValue: "\(value.wrappedValue)")
-    }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-            Spacer()
-            TextField("", text: $text)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
-                .frame(width: 82)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color(.tertiarySystemFill))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .focused($isFocused)
-                .onChange(of: text) { _, newText in
-                    if let parsed = Int(newText.trimmingCharacters(in: .whitespacesAndNewlines)),
-                       range.contains(parsed) {
-                        value = parsed
-                    }
-                }
-                .onChange(of: isFocused) { _, focused in
-                    if !focused {
-                        if let parsed = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                            let clamped = min(range.upperBound, max(range.lowerBound, parsed))
-                            value = clamped
-                            text = "\(clamped)"
-                        } else {
-                            text = "\(value)"
-                        }
-                    }
-                }
-                .onChange(of: value) { _, updated in
-                    if !isFocused {
-                        text = "\(updated)"
-                    }
-                }
-
-            if !unit.isEmpty {
-                Text(unit)
-                    .font(.caption)
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 30, alignment: .leading)
-            }
-        }
     }
 }

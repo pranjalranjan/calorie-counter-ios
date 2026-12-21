@@ -64,6 +64,7 @@ struct MealCaptureView: View {
                 }
                 .padding()
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Log Meal")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

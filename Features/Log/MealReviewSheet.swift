@@ -55,6 +55,7 @@ struct MealReviewSheet: View {
                     toolAuditSection
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Review & Edit Meal")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
