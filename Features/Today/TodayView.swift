@@ -8,8 +8,11 @@ struct TodayView: View {
     @State private var todayMeals: [MealLog] = []
     @State private var todayEnergy: DailyEnergyLog?
     @State private var recentWeights: [WeightLog] = []
+    @State private var activeFast: FastingSession?
+    @State private var recentFasts: [FastingSession] = []
     @State private var isSyncingSteps = false
     @State private var showWeightSheet = false
+    @State private var showFastingSheet = false
     @State private var showMicronutrients = false
     @State private var selectedMeal: MealLog?
 
@@ -41,6 +44,7 @@ struct TodayView: View {
                 }
 
                 energyOffsetCardSection
+                fastingCardSection
                 macrosAndMicrosSection
                 weightCardSection
                 todayMealsSection
@@ -62,7 +66,13 @@ struct TodayView: View {
             }
             .onAppear {
                 reloadToday()
-                Task { await syncPedometerSteps() }
+                Task {
+                    await syncPedometerSteps()
+                    await container.fastingService.syncNotifications(
+                        activeSession: activeFast,
+                        settings: container.userProfile.fastingSettings
+                    )
+                }
             }
             .onChange(of: container.mealDataVersion) { _, _ in
                 reloadToday()
@@ -72,6 +82,12 @@ struct TodayView: View {
                     initialWeightKg: recentWeights.first?.weightKg ?? container.userProfile.currentWeightKg
                 ) { date, kg in
                     saveWeight(date: date, weightKg: kg)
+                }
+            }
+            .sheet(isPresented: $showFastingSheet) {
+                FastingDetailSheet {
+                    reloadToday()
+                    container.notifyMealsChanged()
                 }
             }
             .sheet(item: $selectedMeal) { meal in
@@ -200,6 +216,22 @@ struct TodayView: View {
             }
         } header: {
             Text("Intake vs. Energy Burn")
+        }
+    }
+
+    private var fastingCardSection: some View {
+        Section {
+            FastingDashboardCard(
+                activeSession: activeFast,
+                recentSessions: recentFasts,
+                onOpenDetail: { showFastingSheet = true },
+                onRefresh: {
+                    reloadToday()
+                    container.notifyMealsChanged()
+                }
+            )
+        } header: {
+            Text("Intermittent Fasting")
         }
     }
 
@@ -395,6 +427,8 @@ struct TodayView: View {
     private func reloadToday() {
         todayMeals = (try? container.database.fetchMeals(forDateKey: todayDateKey)) ?? []
         recentWeights = (try? container.database.fetchWeightLogs(limit: 14)) ?? []
+        activeFast = container.fastingService.activeSession()
+        recentFasts = container.fastingService.recentSessions(limit: 30)
         let latestWeight = recentWeights.first?.weightKg ?? container.userProfile.currentWeightKg
         todayEnergy = container.energyEngine.resolveDailyEnergy(
             forDateKey: todayDateKey,

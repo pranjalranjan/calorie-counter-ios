@@ -10,6 +10,7 @@ struct ProfileView: View {
     @State private var isTestingGemini = false
     @State private var geminiTestResult: String?
     @State private var showOptionalKeys = false
+    @State private var showFastingSheet = false
 
     var body: some View {
         NavigationStack {
@@ -125,6 +126,22 @@ struct ProfileView: View {
                         AppleHealthSyncGuideView()
                     } label: {
                         Label("Steps & Apple Health Sync", systemImage: "flame.fill")
+                    }
+
+                    Button {
+                        showFastingSheet = true
+                    } label: {
+                        HStack {
+                            Label("Fasting Schedule & Reminders", systemImage: "moon.stars.fill")
+                                .foregroundStyle(Color.primary)
+                            Spacer()
+                            Text(container.userProfile.fastingSettings.planDisplayName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.secondary.opacity(0.6))
+                        }
                     }
                 }
 
@@ -260,6 +277,11 @@ struct ProfileView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") { dismissKeyboard() }
+                }
+            }
+            .sheet(isPresented: $showFastingSheet) {
+                FastingDetailSheet {
+                    container.notifyMealsChanged()
                 }
             }
         }

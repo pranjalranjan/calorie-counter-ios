@@ -184,6 +184,24 @@ public final class AppDatabase: @unchecked Sendable {
                 """)
             }
         }
+
+        if currentVersion < 3 {
+            try userDB.inTransaction {
+                try userDB.execute("""
+                    CREATE TABLE IF NOT EXISTS fasting_sessions (
+                        id TEXT PRIMARY KEY,
+                        started_at REAL NOT NULL,
+                        ended_at REAL,
+                        target_hours REAL NOT NULL,
+                        preset_raw TEXT NOT NULL,
+                        note TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_fasting_started ON fasting_sessions(started_at DESC);
+
+                    PRAGMA user_version = 3;
+                """)
+            }
+        }
     }
 
     // MARK: - User Profile
@@ -1081,6 +1099,77 @@ public final class AppDatabase: @unchecked Sendable {
                 syncedAt: Date(timeIntervalSince1970: row.double(at: 5))
             )
         }
+    }
+
+    // MARK: - Intermittent Fasting Sessions
+
+    public func upsertFastingSession(_ session: FastingSession) throws {
+        try userDB.run(
+            """
+            INSERT INTO fasting_sessions (id, started_at, ended_at, target_hours, preset_raw, note)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                started_at = excluded.started_at,
+                ended_at = excluded.ended_at,
+                target_hours = excluded.target_hours,
+                preset_raw = excluded.preset_raw,
+                note = excluded.note;
+            """,
+            bindings: [
+                .text(session.id),
+                .double(session.startedAt.timeIntervalSince1970),
+                .optionalDouble(session.endedAt?.timeIntervalSince1970),
+                .double(session.targetHours),
+                .text(session.presetRaw),
+                .optionalText(session.note)
+            ]
+        )
+    }
+
+    public func fetchActiveFastingSession() throws -> FastingSession? {
+        try userDB.query(
+            """
+            SELECT id, started_at, ended_at, target_hours, preset_raw, note
+            FROM fasting_sessions
+            WHERE ended_at IS NULL
+            ORDER BY started_at DESC
+            LIMIT 1;
+            """
+        ) { row in
+            FastingSession(
+                id: row.string(at: 0),
+                startedAt: Date(timeIntervalSince1970: row.double(at: 1)),
+                endedAt: row.optionalDouble(at: 2).map { Date(timeIntervalSince1970: $0) },
+                targetHours: row.double(at: 3),
+                presetRaw: row.string(at: 4),
+                note: row.optionalString(at: 5)
+            )
+        }.first
+    }
+
+    public func fetchRecentFastingSessions(limit: Int = 30) throws -> [FastingSession] {
+        try userDB.query(
+            """
+            SELECT id, started_at, ended_at, target_hours, preset_raw, note
+            FROM fasting_sessions
+            ORDER BY started_at DESC
+            LIMIT ?;
+            """,
+            bindings: [.int(limit)]
+        ) { row in
+            FastingSession(
+                id: row.string(at: 0),
+                startedAt: Date(timeIntervalSince1970: row.double(at: 1)),
+                endedAt: row.optionalDouble(at: 2).map { Date(timeIntervalSince1970: $0) },
+                targetHours: row.double(at: 3),
+                presetRaw: row.string(at: 4),
+                note: row.optionalString(at: 5)
+            )
+        }
+    }
+
+    public func deleteFastingSession(id: String) throws {
+        try userDB.run("DELETE FROM fasting_sessions WHERE id = ?;", bindings: [.text(id)])
     }
 
     // MARK: - Vector Encoding & Accelerate Cosine Similarity

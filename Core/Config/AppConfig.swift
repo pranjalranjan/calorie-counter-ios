@@ -210,4 +210,16 @@ public enum AppConfig {
             sex == .male ? 900.0 : 700.0
         }
     }
+
+    public enum Fasting {
+        public static let defaultPresetRaw: String = "16:8"
+        public static let defaultStartHour: Int = 20
+        public static let defaultStartMinute: Int = 0
+        public static let minCustomHours: Double = 1.0
+        public static let maxCustomHours: Double = 72.0
+        /// Number of upcoming days scheduled as smart daily start-fast reminders.
+        public static let startReminderDaysAhead: Int = 7
+        public static let startNotificationIDPrefix: String = "caloriecounter.fasting.start."
+        public static let endNotificationID: String = "caloriecounter.fasting.end"
+    }
 }
