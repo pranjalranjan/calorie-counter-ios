@@ -136,6 +136,25 @@ public final class GeminiMealAnalyzer: Sendable {
             )
         )
 
+        // 0. Smart on-device fast-path (0 API calls):
+        // For text-only entries, reuse an exact previously logged meal (same context or packaged)
+        // or Personal Staple (with optional explicit quantity like "200g pea protein chunks") instantly.
+        if preparedJPEG == nil, let text = trimmedText, !text.isEmpty,
+           let localDraft = tryResolveFromLocalMemory(
+               inputText: text,
+               locationContext: request.locationContext,
+               profile: request.profile
+           ) {
+            onProgress?(
+                MealAnalysisProgress(
+                    stage: .calculatingNutrition,
+                    title: "Matched from your saved meal memory",
+                    detail: "Instant on-device match — 0 API calls"
+                )
+            )
+            return localDraft
+        }
+
         // 1. Retrieve personal memory (correction rules, top staples, and multimodal visual/text similar meals)
         let correctionRules = (try? database.fetchCorrectionRules(limit: AppConfig.Agent.maxCorrectionRulesInPrompt)) ?? []
         let topStaples = (try? database.searchPersonalStaples(query: nil, limit: AppConfig.Agent.maxStaplesInPrompt)) ?? []
@@ -865,6 +884,247 @@ public final class GeminiMealAnalyzer: Sendable {
                 ])
             )
         ]
+    }
+
+    // MARK: - Smart On-Device Local Memory Fast-Path (0 API Calls)
+
+    private func tryResolveFromLocalMemory(
+        inputText: String,
+        locationContext: ResolvedMealLocation,
+        profile: UserProfile
+    ) -> MealDraft? {
+        let normalizedQuery = Self.normalizeForExactMatch(inputText)
+        guard !normalizedQuery.isEmpty else { return nil }
+
+        // 1. Reuse an exact previously logged meal (same context, or packaged which is context-invariant)
+        let recentMeals = (try? database.searchMeals(
+            query: "",
+            context: nil,
+            limit: AppConfig.Memory.localFastPathRecentMealsLimit
+        )) ?? []
+
+        if let matchedMeal = recentMeals.first(where: { meal in
+            guard !meal.items.isEmpty else { return false }
+            let contextCompatible = (meal.mealContext == locationContext.mealContext)
+                || (meal.mealContext == .packaged)
+            guard contextCompatible else { return false }
+
+            let inputMatches = meal.inputText.map(Self.normalizeForExactMatch) == normalizedQuery
+            let singleItemMatches = meal.items.count == 1
+                && Self.normalizeForExactMatch(meal.items[0].name) == normalizedQuery
+            guard inputMatches || singleItemMatches else { return false }
+
+            return meal.items.allSatisfy {
+                DietaryGuardrails.isAllowed(name: $0.name, dietType: profile.dietType, database: database)
+            }
+        }) {
+            let draftItems: [MealDraftItem] = matchedMeal.items.map { item in
+                let isPackaged = (matchedMeal.mealContext == .packaged) || (item.sourceType == .openFoodFacts)
+                let measureUnit = item.unit.lowercased() == "ml" ? "ml" : "g"
+                let baseServings: [ServingSize] = [
+                    ServingSize(
+                        label: "Logged (\(Int(item.gramsEquivalent.rounded())) \(measureUnit))",
+                        unit: item.unit,
+                        grams: item.gramsEquivalent
+                    ),
+                    ServingSize(label: "100 \(measureUnit)", unit: measureUnit, grams: 100)
+                ]
+                var draftItem = MealDraftItem(
+                    name: item.name,
+                    matchedFoodID: item.sourceRef,
+                    quantity: item.quantity,
+                    unit: item.unit,
+                    gramsEquivalent: item.gramsEquivalent,
+                    availableServings: baseServings,
+                    per100g: item.per100g,
+                    oilRichness: .normal,
+                    isCookedDish: !isPackaged,
+                    hasMicronutrientData: item.hasMicronutrientData,
+                    sourceType: item.sourceType,
+                    sourceRef: item.sourceRef,
+                    confidence: .high,
+                    assumptionNote: "Reused from your logged meal on \(matchedMeal.dateKey) (0 API calls).",
+                    alternatives: item.alternatives
+                )
+                draftItem.computedNutrition = item.computedNutrition
+                return draftItem
+            }
+
+            let summary = matchedMeal.inputText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedSummary = (summary?.isEmpty == false)
+                ? summary!
+                : matchedMeal.items.map(\.name).joined(separator: ", ")
+
+            return MealDraft(
+                summary: resolvedSummary,
+                mealContext: matchedMeal.mealContext,
+                venueName: locationContext.venueName ?? matchedMeal.venueName,
+                locationCountry: locationContext.countryCode,
+                capturedAt: Date(),
+                items: draftItems,
+                similarPastMeals: [SimilarMealMatch(meal: matchedMeal, similarity: 1.0)],
+                embedding: matchedMeal.multimodalEmbedding,
+                toolTrace: ["local_memory_fast_path(previous_meal: \(matchedMeal.dateKey))"]
+            )
+        }
+
+        // 2. Reuse a Personal Staple (exact name/alias match, or "<qty>[g|ml|x] <staple>")
+        let allStaples = (try? database.searchPersonalStaples(
+            query: nil,
+            limit: AppConfig.Memory.localFastPathMaxStaples
+        )) ?? []
+
+        let eligibleStaples = allStaples.filter { staple in
+            let contextCompatible = (staple.usualContext == locationContext.mealContext)
+                || (staple.usualContext == .packaged)
+            guard contextCompatible else { return false }
+            return DietaryGuardrails.isAllowed(
+                name: staple.canonicalName,
+                dietType: profile.dietType,
+                database: database
+            )
+        }
+
+        if let exactStaple = eligibleStaples.first(where: { Self.matchesStaple($0, normalizedKey: normalizedQuery) }) {
+            return makeStapleDraft(
+                staple: exactStaple,
+                grams: exactStaple.defaultGrams,
+                quantity: exactStaple.defaultQuantity,
+                unit: exactStaple.defaultUnit,
+                locationContext: locationContext
+            )
+        }
+
+        if let parsed = Self.parseLeadingQuantity(from: inputText) {
+            let remainderKey = Self.normalizeForExactMatch(parsed.remainder)
+            if let staple = eligibleStaples.first(where: { Self.matchesStaple($0, normalizedKey: remainderKey) }) {
+                if let unit = parsed.unit, ["g", "gm", "gms", "gram", "grams", "ml"].contains(unit) {
+                    guard (1...3000).contains(parsed.amount) else { return nil }
+                    let normalizedUnit = unit == "ml" ? "ml" : "g"
+                    return makeStapleDraft(
+                        staple: staple,
+                        grams: parsed.amount,
+                        quantity: parsed.amount,
+                        unit: normalizedUnit,
+                        locationContext: locationContext
+                    )
+                } else {
+                    guard (0.1...20).contains(parsed.amount) else { return nil }
+                    return makeStapleDraft(
+                        staple: staple,
+                        grams: staple.defaultGrams * parsed.amount,
+                        quantity: staple.defaultQuantity * parsed.amount,
+                        unit: staple.defaultUnit,
+                        locationContext: locationContext
+                    )
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private func makeStapleDraft(
+        staple: PersonalStaple,
+        grams: Double,
+        quantity: Double,
+        unit: String,
+        locationContext: ResolvedMealLocation
+    ) -> MealDraft {
+        let measureUnit = unit.lowercased() == "ml" || staple.defaultUnit.lowercased() == "ml" ? "ml" : "g"
+        var servings: [ServingSize] = [
+            ServingSize(
+                label: "Usual (\(Int(staple.defaultGrams.rounded())) \(measureUnit))",
+                unit: staple.defaultUnit,
+                grams: staple.defaultGrams
+            ),
+            ServingSize(label: "100 \(measureUnit)", unit: measureUnit, grams: 100)
+        ]
+        if abs(grams - staple.defaultGrams) > 1.0 && abs(grams - 100.0) > 1.0 {
+            servings.insert(
+                ServingSize(
+                    label: "Requested (\(Int(grams.rounded())) \(measureUnit))",
+                    unit: unit,
+                    grams: grams
+                ),
+                at: 0
+            )
+        }
+
+        let item = MealDraftItem(
+            name: staple.canonicalName,
+            matchedFoodID: "staple:\(staple.id)",
+            quantity: quantity,
+            unit: unit,
+            gramsEquivalent: grams,
+            availableServings: servings,
+            per100g: staple.per100g,
+            oilRichness: .normal,
+            isCookedDish: staple.usualContext != .packaged,
+            hasMicronutrientData: staple.hasMicronutrients,
+            sourceType: .personalStaple,
+            sourceRef: "staple:\(staple.id)",
+            confidence: .high,
+            assumptionNote: "Matched instantly from your Personal Staples (logged \(staple.usageCount)×) — 0 API calls."
+        )
+
+        return MealDraft(
+            summary: staple.canonicalName,
+            mealContext: staple.usualContext,
+            venueName: locationContext.venueName,
+            locationCountry: locationContext.countryCode,
+            capturedAt: Date(),
+            items: [item],
+            toolTrace: ["local_memory_fast_path(personal_staple: \(staple.canonicalName))"]
+        )
+    }
+
+    private static func matchesStaple(_ staple: PersonalStaple, normalizedKey: String) -> Bool {
+        if normalizeForExactMatch(staple.canonicalName) == normalizedKey {
+            return true
+        }
+        return staple.aliases.contains(where: { normalizeForExactMatch($0) == normalizedKey })
+    }
+
+    private static func normalizeForExactMatch(_ text: String) -> String {
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        let cleaned = folded.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
+        return String(cleaned)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    private static func parseLeadingQuantity(from rawText: String) -> (amount: Double, unit: String?, remainder: String)? {
+        let lower = rawText.lowercased()
+        let multiItemMarkers = [",", "+", "&", " and ", " with "]
+        if multiItemMarkers.contains(where: { lower.contains($0) }) {
+            return nil
+        }
+
+        guard let regex = try? NSRegularExpression(
+            pattern: #"^\s*(\d+(?:[.,]\d+)?)\s*(g|gm|gms|gram|grams|ml|x)?\s+(.+?)\s*$"#,
+            options: [.caseInsensitive]
+        ) else {
+            return nil
+        }
+        let nsRange = NSRange(rawText.startIndex..<rawText.endIndex, in: rawText)
+        guard let match = regex.firstMatch(in: rawText, range: nsRange),
+              let amountRange = Range(match.range(at: 1), in: rawText),
+              let remainderRange = Range(match.range(at: 3), in: rawText) else {
+            return nil
+        }
+
+        let amountStr = rawText[amountRange].replacingOccurrences(of: ",", with: ".")
+        guard let amount = Double(amountStr), amount > 0 else { return nil }
+
+        let unit: String?
+        if let unitRange = Range(match.range(at: 2), in: rawText) {
+            unit = rawText[unitRange].lowercased()
+        } else {
+            unit = nil
+        }
+        let remainder = String(rawText[remainderRange])
+        return (amount, unit, remainder)
     }
 
     private static func extractJSONObject(from text: String) -> String {

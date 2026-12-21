@@ -161,6 +161,10 @@ public enum AppConfig {
         /// EMA smoothing weight for updating a Personal Staple's usual portion size when logged again.
         public static let staplePortionBlendAlpha: Double = 0.35
         public static let maxQuickLogStaples: Int = 8
+        /// Maximum recent logged meals scanned on-device before calling Gemini.
+        public static let localFastPathRecentMealsLimit: Int = 100
+        /// Maximum Personal Staples scanned on-device before calling Gemini.
+        public static let localFastPathMaxStaples: Int = 100
     }
 
     public enum Energy {

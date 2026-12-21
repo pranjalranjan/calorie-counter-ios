@@ -31,8 +31,8 @@ struct MealCaptureView: View {
 
     @State private var showCamera = false
     @State private var showFoodExplorer = false
-    @State private var showManualAddSheet = false
     @State private var activeReviewSession: ReviewSession?
+    @FocusState private var isComposerFocused: Bool
 
     private struct ReviewSession: Identifiable {
         let id = UUID()
@@ -69,10 +69,15 @@ struct MealCaptureView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        dismissKeyboard()
                         showFoodExplorer = true
                     } label: {
                         Label("Food DB", systemImage: "magnifyingglass")
                     }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { dismissKeyboard() }
                 }
             }
             .onAppear {
@@ -94,15 +99,6 @@ struct MealCaptureView: View {
             }
             .sheet(isPresented: $showFoodExplorer) {
                 NutritionExplorerView()
-            }
-            .sheet(isPresented: $showManualAddSheet) {
-                FoodComponentSearchSheet(
-                    title: "Quick Log From Food DB",
-                    initialQuery: inputText,
-                    countryCode: locationContext.countryCode
-                ) { food in
-                    openManualReview(with: food)
-                }
             }
             .sheet(item: $activeReviewSession) { session in
                 MealReviewSheet(
@@ -275,6 +271,7 @@ struct MealCaptureView: View {
 
             HStack(spacing: 10) {
                 Button {
+                    dismissKeyboard()
                     showCamera = true
                 } label: {
                     Label("Camera", systemImage: "camera.fill")
@@ -308,6 +305,7 @@ struct MealCaptureView: View {
                 axis: .vertical
             )
             .lineLimit(3...6)
+            .focused($isComposerFocused)
             .padding(12)
             .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -323,6 +321,7 @@ struct MealCaptureView: View {
                         ], id: \.self) { sample in
                             Button(sample) {
                                 inputText = sample
+                                dismissKeyboard()
                             }
                             .font(.caption)
                             .buttonStyle(.bordered)
@@ -336,8 +335,8 @@ struct MealCaptureView: View {
 
     private var analyzeButtonsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            let canAnalyze = (!inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rawImageData != nil)
-                && container.hasGeminiKey
+            let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let canAnalyze = (hasText || (rawImageData != nil && container.hasGeminiKey))
                 && !isAnalyzing
 
             Button {
@@ -372,22 +371,11 @@ struct MealCaptureView: View {
             }
 
             HStack {
-                Text("\(container.userProfile.geminiModel.rawValue) • \(container.userProfile.thinkingLevel.displayName) • \(container.userProfile.dietType.displayName)")
+                Text("Checks saved meal memory first • \(container.userProfile.geminiModel.rawValue) (\(container.userProfile.thinkingLevel.displayName))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
             }
-
-            Button {
-                showManualAddSheet = true
-            } label: {
-                Label("Log Manually from Offline DB (0 API calls)", systemImage: "list.bullet.rectangle")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-            }
-            .buttonStyle(.bordered)
-            .disabled(isAnalyzing)
 
             if let analysisError {
                 Text(analysisError)
@@ -499,6 +487,7 @@ struct MealCaptureView: View {
     }
 
     private func startAnalysis() {
+        dismissKeyboard()
         analysisTask?.cancel()
         let runID = UUID()
         activeAnalysisID = runID
@@ -507,7 +496,7 @@ struct MealCaptureView: View {
         analysisProgress = MealAnalysisProgress(
             stage: .preparingMemory,
             title: "Starting food analysis...",
-            detail: rawImageData != nil ? "Preparing photo & reading context" : "Loading your preferences"
+            detail: rawImageData != nil ? "Preparing photo & reading context" : "Checking your saved meal memory"
         )
         recentActivity = []
         analysisError = nil
@@ -580,42 +569,18 @@ struct MealCaptureView: View {
         analysisProgress = nil
     }
 
-    private func openManualReview(with food: ReferenceFoodItem) {
-        let serving = food.defaultServing
-        let isPackaged = (food.source == .openFoodFacts)
-            || (food.category == .packagedBeverage)
-            || (food.category == .packagedFood)
-        let qty = (serving.unit == "g" || serving.unit == "ml") ? serving.grams : 1.0
-
-        let item = MealDraftItem(
-            name: food.name,
-            matchedFoodID: food.id,
-            quantity: qty,
-            unit: serving.unit,
-            gramsEquivalent: serving.grams,
-            availableServings: food.servings,
-            per100g: food.per100g,
-            oilRichness: .normal,
-            isCookedDish: !isPackaged,
-            hasMicronutrientData: food.hasMicronutrients,
-            sourceType: food.source,
-            sourceRef: food.sourceURL ?? food.id,
-            confidence: .high,
-            assumptionNote: "Selected directly from verified database (\(serving.label)).",
-            reconciliationNote: food.reconciliationNote
+    private func dismissKeyboard() {
+        isComposerFocused = false
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
         )
-        let draft = MealDraft(
-            summary: food.name,
-            mealContext: isPackaged ? .packaged : locationContext.mealContext,
-            venueName: locationContext.venueName,
-            locationCountry: locationContext.countryCode,
-            capturedAt: Date(),
-            items: [item]
-        )
-        activeReviewSession = ReviewSession(draft: draft, inputText: food.name, rawImageData: nil)
     }
 
     private func openStapleQuickReview(_ staple: PersonalStaple) {
+        dismissKeyboard()
         let item = MealDraftItem(
             name: staple.canonicalName,
             matchedFoodID: "staple:\(staple.id)",
