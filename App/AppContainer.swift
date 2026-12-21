@@ -17,6 +17,7 @@ public final class AppContainer: ObservableObject {
     public let healthKitService: HealthKitService
     public let analyticsEngine: ReportsAnalyticsEngine
     public let fastingService: FastingService
+    public let consultantService: NutritionConsultantService
 
     @Published public var userProfile: UserProfile
     @Published public var referenceStats: ReferenceDBStats?
@@ -47,6 +48,8 @@ public final class AppContainer: ObservableObject {
         let usda = USDAClient(keychain: keychain, database: db)
         let gemini = GeminiClient(keychain: keychain, database: db)
         let energy = EnergyEngine(database: db)
+        let analytics = ReportsAnalyticsEngine(database: db, energyEngine: energy)
+        let fasting = FastingService(database: db)
         self.openFoodFacts = off
         self.usda = usda
         self.gemini = gemini
@@ -69,8 +72,15 @@ public final class AppContainer: ObservableObject {
         )
         self.energyEngine = energy
         self.healthKitService = HealthKitService()
-        self.analyticsEngine = ReportsAnalyticsEngine(database: db, energyEngine: energy)
-        self.fastingService = FastingService(database: db)
+        self.analyticsEngine = analytics
+        self.fastingService = fasting
+        self.consultantService = NutritionConsultantService(
+            database: db,
+            energyEngine: energy,
+            fastingService: fasting,
+            analyticsEngine: analytics,
+            gemini: gemini
+        )
 
         self.userProfile = (try? db.loadUserProfile()) ?? UserProfile()
         self.referenceStats = db.referenceStats()

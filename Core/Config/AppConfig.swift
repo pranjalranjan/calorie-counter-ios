@@ -209,6 +209,44 @@ public enum AppConfig {
         public static func vitaminAUg(for sex: BiologicalSexForBMR) -> Double {
             sex == .male ? 900.0 : 700.0
         }
+
+        /// Evidence-based Tolerable Upper Intake Limits (UL) for overbudget health alerts.
+        public static func upperLimit(forID id: String) -> Double? {
+            switch id {
+            case "sodium": return sodiumUpperLimitMg // 2,300 mg/day
+            case "iron": return 45.0                 // mg/day
+            case "calcium": return 2500.0            // mg/day
+            case "zinc": return 40.0                 // mg/day
+            case "vitd": return 100.0                // µg/day (4,000 IU)
+            case "folate": return 1000.0             // µg/day
+            case "vitc": return 2000.0               // mg/day
+            case "vita": return 3000.0               // µg RAE/day
+            default: return nil
+            }
+        }
+    }
+
+    /// Evidence-based daily macro guardrails tailored for sustainable fat loss & metabolic health.
+    public enum MacroThresholds {
+        /// Recommended total sugar cap (g/day) for weight loss (~10% of a ~2000 kcal budget, capped at 50g).
+        public static let sugarMaxFractionOfKcal: Double = 0.10
+        public static let sugarAbsoluteMaxG: Double = 50.0
+        public static let sugarFloorMaxG: Double = 35.0
+        /// Upper fat share of calorie budget before flagging as excessive for fat loss (32% of budget).
+        public static let fatMaxFractionOfKcal: Double = 0.32
+        /// Saturated fat upper limit (10% of calorie budget, AHA/WHO guideline).
+        public static let saturatedFatMaxFractionOfKcal: Double = 0.10
+        /// Upper carb share of calorie budget before flagging as excessive (55% of budget).
+        public static let carbsMaxFractionOfKcal: Double = 0.55
+        /// Recommended daily fiber target (~14 g per 1,000 kcal, minimum 25-30 g).
+        public static let fiberGramsPer1000Kcal: Double = 14.0
+        public static let fiberLowAlertRatio: Double = 0.70
+        /// Minimum share of daily calorie budget eaten before flagging low fiber (avoids noisy alerts at breakfast).
+        public static let fiberLowCheckMinBudgetFraction: Double = 0.50
+        public static let fiberLowCheckMinKcal: Double = 900.0
+        /// Minimum share of daily calorie budget eaten before flagging lagging protein.
+        public static let proteinLowCheckMinBudgetFraction: Double = 0.65
+        public static let proteinLowAlertRatio: Double = 0.60
     }
 
     public enum Fasting {
