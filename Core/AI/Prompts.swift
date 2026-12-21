@@ -174,6 +174,7 @@ public enum Prompts {
            - If a tool only returns a dry/raw record for a plated cooked dish, either re-query for the cooked version OR convert `gramsEstimate` to the true dry-weight equivalent and explicitly state the conversion in `assumptionNote`.
         3. Tool lookup grounding (NEVER fabricate nutrition facts or `matchedFoodId`):
            - For EVERY component, call the appropriate nutrition lookup tool BEFORE returning your final JSON:
+             * Batch tool calls in parallel in a single turn whenever a plate has multiple components (e.g., query 3-6 ingredients at once rather than one per turn) so lookups finish in 1-2 rounds.
              * First check `search_personal_staples` if the item matches a recurring food or brand.
              * For packaged drinks/snacks/retail products (e.g., ChariTea Red, Planted, Migros/Coop items): call `search_open_food_facts` first; if missing or incomplete, call `lookup_web_nutrition`.
              * For Indian dishes, Swiss foods, or everyday staples: call `search_local_nutrition_db` (searches INDB + Swiss FSVO + curated staples).
@@ -255,8 +256,17 @@ public enum Prompts {
             lines.append("Reference photos of the top matching past meal(s), if attached before the new photo, are explicitly labeled above them.")
         }
 
-        lines.append("\nDecompose this meal, call nutrition lookup tools for each component, and return the final JSON object.")
+        lines.append("\nDecompose this meal, call nutrition lookup tools for each component (batching multiple lookups in parallel), and return the final JSON object.")
         return lines.joined(separator: "\n")
+    }
+
+    public static func mealAnalysisFinalizationUserPrompt(catalogSummary: String) -> String {
+        """
+        NUTRITION DATABASE LOOKUPS COMPLETE (DO NOT CALL ANY TOOLS):
+        \(catalogSummary.isEmpty ? "(No structured database records matched; provide realistic vegetarian `fallbackPer100g` estimates.)" : catalogSummary)
+
+        Now output ONLY the final valid JSON object (no prose, no markdown fences) matching the exact meal analysis schema (`mealSummary`, `detectedContext`, `components`). Reuse exact `id` values from the verified records above in `matchedFoodId` wherever appropriate, and populate realistic `fallbackPer100g` values for any unmatched component.
+        """
     }
 
     public static func mealRefinementUserPrompt(

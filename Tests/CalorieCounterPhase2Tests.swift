@@ -1118,4 +1118,211 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertEqual(restaurantDraft.mealContext, .restaurant)
         XCTAssertEqual(restaurantDraft.items.first?.oilRichness, .rich)
     }
+
+    func testAnalyzeMealRecoversFromMalformedFunctionCallWithCleanJSONFinalization() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        // Turn 1: Valid tool call populating resolvedCatalog with ChariTea Red
+        let turn1 = GeminiGenerateResponse(
+            candidates: [
+                GeminiCandidate(
+                    content: GeminiContent(
+                        role: "model",
+                        parts: [
+                            GeminiPart(
+                                functionCall: GeminiFunctionCall(
+                                    name: GeminiMealAnalyzer.ToolName.searchLocalNutritionDB.rawValue,
+                                    args: ["query": .string("charitea red")]
+                                ),
+                                thoughtSignature: "sig_1"
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+
+        // Turn 2: Simulate Gemini returning empty parts + MALFORMED_FUNCTION_CALL (previously threw "Model returned no final meal JSON.")
+        let turn2 = GeminiGenerateResponse(
+            candidates: [
+                GeminiCandidate(
+                    content: GeminiContent(role: "model", parts: []),
+                    finishReason: "MALFORMED_FUNCTION_CALL"
+                )
+            ]
+        )
+
+        // Turn 3: Clean tool-free JSON finalization turn returns valid structured JSON
+        let finalJSON = """
+        {
+          "mealSummary": "ChariTea Red",
+          "detectedContext": "packaged",
+          "components": [
+            {
+              "name": "ChariTea Red (Organic Rooibos Iced Tea)",
+              "matchedFoodId": "curated:charitea_red_330ml",
+              "quantity": 1,
+              "unit": "bottle",
+              "gramsEstimate": 330,
+              "confidence": "high",
+              "assumptionNote": "Standard 330 ml bottle.",
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let turn3 = GeminiGenerateResponse(
+            candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(finalJSON)]))]
+        )
+
+        let mockGemini = MockGeminiAPI(responses: [turn1, turn2, turn3])
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        let draft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "charitea red bottle",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .packaged, countryCode: "CH"),
+                profile: UserProfile()
+            )
+        )
+
+        XCTAssertEqual(draft.items.count, 1)
+        XCTAssertEqual(draft.items[0].matchedFoodID, "curated:charitea_red_330ml")
+        XCTAssertEqual(draft.items[0].computedNutrition.macros.kcal, 59.4, accuracy: 0.05)
+        XCTAssertTrue(draft.toolTrace.contains("finalization_json_synthesis"))
+
+        // Verify Turn 3 was a clean, tool-free JSON-enforced request carrying the resolved catalog ID
+        XCTAssertEqual(mockGemini.recordedCalls.count, 3)
+        let recoveryCall = mockGemini.recordedCalls[2]
+        XCTAssertNil(recoveryCall.tools)
+        XCTAssertEqual(recoveryCall.generationConfig.responseMimeType, "application/json")
+        XCTAssertEqual(recoveryCall.contents.count, 1)
+        let recoveryPrompt = recoveryCall.contents[0].parts.compactMap(\.text).joined(separator: "\n")
+        XCTAssertTrue(recoveryPrompt.contains("curated:charitea_red_330ml"))
+    }
+
+    func testAnalyzeMealRecoversWhenMaxToolCallRoundsExhausted() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        let toolTurn = GeminiGenerateResponse(
+            candidates: [
+                GeminiCandidate(
+                    content: GeminiContent(
+                        role: "model",
+                        parts: [
+                            GeminiPart(
+                                functionCall: GeminiFunctionCall(
+                                    name: GeminiMealAnalyzer.ToolName.searchLocalNutritionDB.rawValue,
+                                    args: ["query": .string("tofu curry rice")]
+                                )
+                            )
+                        ]
+                    )
+                )
+            ]
+        )
+
+        let finalJSON = """
+        {
+          "mealSummary": "Miss Miu Tofu Curry Bowl",
+          "detectedContext": "restaurant",
+          "components": [
+            {
+              "name": "Yellow Coconut Curry with Tofu & Rice",
+              "matchedFoodId": null,
+              "quantity": 1,
+              "unit": "bowl",
+              "gramsEstimate": 420,
+              "oilRichness": "rich",
+              "confidence": "medium",
+              "assumptionNote": "Restaurant curry bowl with tofu, peas, rice, and cucumber.",
+              "fallbackPer100g": { "kcal": 155, "proteinG": 6.5, "carbsG": 18, "fatG": 6.5 },
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let finalTurn = GeminiGenerateResponse(
+            candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(finalJSON)]))]
+        )
+
+        // Simulate model calling tools for ALL maxToolCallRounds, then succeeding via clean JSON finalization
+        let responses = Array(repeating: toolTurn, count: AppConfig.Agent.maxToolCallRounds) + [finalTurn]
+        let mockGemini = MockGeminiAPI(responses: responses)
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        let draft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: nil,
+                rawImageData: makeSolidImage(size: CGSize(width: 240, height: 240), color: .systemYellow).jpegData(compressionQuality: 0.8),
+                locationContext: ResolvedMealLocation(mealContext: .restaurant, countryCode: "CH", venueName: "Miss Miu Zürich Europaallee"),
+                profile: UserProfile()
+            )
+        )
+
+        XCTAssertEqual(mockGemini.recordedCalls.count, AppConfig.Agent.maxToolCallRounds + 1)
+        // Every tool round kept tools attached; only the clean finalization turn set tools=nil & responseMimeType=application/json
+        for roundIdx in 0..<AppConfig.Agent.maxToolCallRounds {
+            XCTAssertNotNil(mockGemini.recordedCalls[roundIdx].tools)
+        }
+        let finalCall = try XCTUnwrap(mockGemini.recordedCalls.last)
+        XCTAssertNil(finalCall.tools)
+        XCTAssertEqual(finalCall.generationConfig.responseMimeType, "application/json")
+        XCTAssertEqual(draft.summary, "Miss Miu Tofu Curry Bowl")
+        XCTAssertEqual(draft.items.count, 1)
+        XCTAssertTrue(draft.toolTrace.contains("finalization_json_synthesis"))
+    }
+
+    func testGeminiGenerateResponseFiltersThoughtPartsAndHandlesMissingParts() throws {
+        let thoughtAndAnswerJSON = """
+        {
+          "candidates": [
+            {
+              "finishReason": "STOP",
+              "content": {
+                "role": "model",
+                "parts": [
+                  { "text": "Let me think step by step about the curry...", "thought": true },
+                  { "text": "{\\"mealSummary\\": \\"Tofu Bowl\\", \\"components\\": []}" }
+                ]
+              }
+            }
+          ]
+        }
+        """
+        let decoded1 = try JSONDecoder().decode(GeminiGenerateResponse.self, from: Data(thoughtAndAnswerJSON.utf8))
+        XCTAssertEqual(decoded1.firstFinishReason, "STOP")
+        XCTAssertEqual(decoded1.firstText, "{\"mealSummary\": \"Tofu Bowl\", \"components\": []}")
+
+        // Omitted `parts` (e.g. MALFORMED_FUNCTION_CALL) must decode safely instead of throwing
+        let missingPartsJSON = """
+        {
+          "candidates": [
+            {
+              "finishReason": "MALFORMED_FUNCTION_CALL",
+              "finishMessage": "Malformed function call payload",
+              "content": { "role": "model" }
+            }
+          ]
+        }
+        """
+        let decoded2 = try JSONDecoder().decode(GeminiGenerateResponse.self, from: Data(missingPartsJSON.utf8))
+        XCTAssertEqual(decoded2.firstFinishReason, "MALFORMED_FUNCTION_CALL")
+        XCTAssertEqual(decoded2.firstFinishMessage, "Malformed function call payload")
+        XCTAssertTrue(decoded2.firstFunctionCalls.isEmpty)
+        XCTAssertNil(decoded2.firstText)
+    }
 }
