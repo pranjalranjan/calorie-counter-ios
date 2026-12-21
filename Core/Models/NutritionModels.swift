@@ -470,6 +470,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
     public var geminiModel: GeminiModel
     public var thinkingLevel: GeminiThinkingLevel
     public var dishwareCalibration: DishwareCalibration
+    public var fastingSettings: FastingSettings
 
     public init(
         id: String = "default",
@@ -486,7 +487,8 @@ public struct UserProfile: Codable, Equatable, Sendable {
         dailyProteinTargetG: Double = 110,
         geminiModel: GeminiModel = AppConfig.Defaults.geminiModel,
         thinkingLevel: GeminiThinkingLevel = AppConfig.Thinking.mealAnalysis,
-        dishwareCalibration: DishwareCalibration = DishwareCalibration()
+        dishwareCalibration: DishwareCalibration = DishwareCalibration(),
+        fastingSettings: FastingSettings = FastingSettings()
     ) {
         self.id = id
         self.dietType = dietType
@@ -503,6 +505,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
         self.geminiModel = geminiModel
         self.thinkingLevel = thinkingLevel
         self.dishwareCalibration = dishwareCalibration
+        self.fastingSettings = fastingSettings
     }
 
     public init(from decoder: Decoder) throws {
@@ -522,6 +525,7 @@ public struct UserProfile: Codable, Equatable, Sendable {
         geminiModel = try c.decodeIfPresent(GeminiModel.self, forKey: .geminiModel) ?? AppConfig.Defaults.geminiModel
         thinkingLevel = try c.decodeIfPresent(GeminiThinkingLevel.self, forKey: .thinkingLevel) ?? AppConfig.Thinking.mealAnalysis
         dishwareCalibration = try c.decodeIfPresent(DishwareCalibration.self, forKey: .dishwareCalibration) ?? DishwareCalibration()
+        fastingSettings = try c.decodeIfPresent(FastingSettings.self, forKey: .fastingSettings) ?? FastingSettings()
     }
 
     /// Mifflin-St Jeor resting energy estimate (kcal/day).
@@ -840,5 +844,261 @@ public enum DateKeyFormatter {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+}
+
+// MARK: - Intermittent Fasting Models
+
+public enum FastingPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case f12_12 = "12:12"
+    case f14_10 = "14:10"
+    case f16_8 = "16:8"
+    case f17_7 = "17:7"
+    case f18_6 = "18:6"
+    case f19_5 = "19:5"
+    case f20_4 = "20:4"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var displayLabel: String {
+        switch self {
+        case .custom: return "Custom"
+        default: return rawValue
+        }
+    }
+
+    public var fixedFastingHours: Double? {
+        switch self {
+        case .f12_12: return 12
+        case .f14_10: return 14
+        case .f16_8: return 16
+        case .f17_7: return 17
+        case .f18_6: return 18
+        case .f19_5: return 19
+        case .f20_4: return 20
+        case .custom: return nil
+        }
+    }
+
+    public var eatingHours: Double? {
+        guard let fast = fixedFastingHours else { return nil }
+        return max(0, 24 - fast)
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .f12_12: return "12h fast · 12h eat"
+        case .f14_10: return "14h fast · 10h eat"
+        case .f16_8: return "16h fast · 8h eat"
+        case .f17_7: return "17h fast · 7h eat"
+        case .f18_6: return "18h fast · 6h eat"
+        case .f19_5: return "19h fast · 5h eat"
+        case .f20_4: return "20h fast · 4h eat"
+        case .custom: return "Set your own hours"
+        }
+    }
+}
+
+public enum FastingMetabolicPhase: String, Equatable, Sendable {
+    case digesting
+    case bloodSugarDrop
+    case fatBurning
+    case deepKetosis
+
+    public var title: String {
+        switch self {
+        case .digesting: return "Digesting"
+        case .bloodSugarDrop: return "Blood Sugar Drop"
+        case .fatBurning: return "Fat Burning"
+        case .deepKetosis: return "Deep Fast"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .digesting: return "fork.knife"
+        case .bloodSugarDrop: return "arrow.down.right.circle"
+        case .fatBurning: return "flame.fill"
+        case .deepKetosis: return "sparkles"
+        }
+    }
+
+    public static func phase(forElapsedHours hours: Double) -> FastingMetabolicPhase {
+        switch hours {
+        case ..<4: return .digesting
+        case 4..<12: return .bloodSugarDrop
+        case 12..<16: return .fatBurning
+        default: return .deepKetosis
+        }
+    }
+}
+
+public struct FastingSettings: Codable, Equatable, Sendable {
+    public var preset: FastingPreset
+    public var customFastingHours: Double
+    public var preferredStartHour: Int
+    public var preferredStartMinute: Int
+    public var remindersEnabled: Bool
+    public var remindToStartEnabled: Bool
+    public var remindToStopEnabled: Bool
+
+    public init(
+        preset: FastingPreset = .f16_8,
+        customFastingHours: Double = 16.0,
+        preferredStartHour: Int = AppConfig.Fasting.defaultStartHour,
+        preferredStartMinute: Int = AppConfig.Fasting.defaultStartMinute,
+        remindersEnabled: Bool = false,
+        remindToStartEnabled: Bool = true,
+        remindToStopEnabled: Bool = true
+    ) {
+        self.preset = preset
+        self.customFastingHours = min(
+            AppConfig.Fasting.maxCustomHours,
+            max(AppConfig.Fasting.minCustomHours, customFastingHours)
+        )
+        self.preferredStartHour = min(23, max(0, preferredStartHour))
+        self.preferredStartMinute = min(59, max(0, preferredStartMinute))
+        self.remindersEnabled = remindersEnabled
+        self.remindToStartEnabled = remindToStartEnabled
+        self.remindToStopEnabled = remindToStopEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preset = try c.decodeIfPresent(FastingPreset.self, forKey: .preset) ?? .f16_8
+        let rawHours = try c.decodeIfPresent(Double.self, forKey: .customFastingHours) ?? 16.0
+        customFastingHours = min(AppConfig.Fasting.maxCustomHours, max(AppConfig.Fasting.minCustomHours, rawHours))
+        preferredStartHour = min(23, max(0, try c.decodeIfPresent(Int.self, forKey: .preferredStartHour) ?? AppConfig.Fasting.defaultStartHour))
+        preferredStartMinute = min(59, max(0, try c.decodeIfPresent(Int.self, forKey: .preferredStartMinute) ?? AppConfig.Fasting.defaultStartMinute))
+        remindersEnabled = try c.decodeIfPresent(Bool.self, forKey: .remindersEnabled) ?? false
+        remindToStartEnabled = try c.decodeIfPresent(Bool.self, forKey: .remindToStartEnabled) ?? true
+        remindToStopEnabled = try c.decodeIfPresent(Bool.self, forKey: .remindToStopEnabled) ?? true
+    }
+
+    public var effectiveFastingHours: Double {
+        if let fixed = preset.fixedFastingHours {
+            return fixed
+        }
+        return min(AppConfig.Fasting.maxCustomHours, max(AppConfig.Fasting.minCustomHours, customFastingHours))
+    }
+
+    public var effectiveEatingHours: Double {
+        max(0, 24.0 - effectiveFastingHours)
+    }
+
+    public var planDisplayName: String {
+        if preset == .custom {
+            let rounded = effectiveFastingHours
+            if abs(rounded.rounded() - rounded) < 0.05 {
+                return "\(Int(rounded.rounded()))h Custom"
+            }
+            return String(format: "%.1fh Custom", rounded)
+        }
+        return preset.displayLabel
+    }
+
+    public func preferredStartDate(on referenceDate: Date = Date(), calendar: Calendar = .current) -> Date {
+        var comps = calendar.dateComponents([.year, .month, .day], from: referenceDate)
+        comps.hour = preferredStartHour
+        comps.minute = preferredStartMinute
+        comps.second = 0
+        return calendar.date(from: comps) ?? referenceDate
+    }
+}
+
+public struct FastingSession: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var startedAt: Date
+    public var endedAt: Date?
+    public var targetHours: Double
+    public var presetRaw: String
+    public var note: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        startedAt: Date = Date(),
+        endedAt: Date? = nil,
+        targetHours: Double = 16.0,
+        presetRaw: String = FastingPreset.f16_8.rawValue,
+        note: String? = nil
+    ) {
+        self.id = id
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.targetHours = max(AppConfig.Fasting.minCustomHours, targetHours)
+        self.presetRaw = presetRaw
+        self.note = note
+    }
+
+    public var isActive: Bool { endedAt == nil }
+
+    public var targetDurationSeconds: TimeInterval {
+        max(3600, targetHours * 3600.0)
+    }
+
+    public var targetEndDate: Date {
+        startedAt.addingTimeInterval(targetDurationSeconds)
+    }
+
+    public func elapsedSeconds(at now: Date = Date()) -> TimeInterval {
+        let end = endedAt ?? now
+        return max(0, end.timeIntervalSince(startedAt))
+    }
+
+    public func elapsedHours(at now: Date = Date()) -> Double {
+        elapsedSeconds(at: now) / 3600.0
+    }
+
+    public func remainingSeconds(at now: Date = Date()) -> TimeInterval {
+        max(0, targetDurationSeconds - elapsedSeconds(at: now))
+    }
+
+    public func overtimeSeconds(at now: Date = Date()) -> TimeInterval {
+        max(0, elapsedSeconds(at: now) - targetDurationSeconds)
+    }
+
+    public func progress(at now: Date = Date()) -> Double {
+        min(1.0, max(0.0, elapsedSeconds(at: now) / targetDurationSeconds))
+    }
+
+    public func didReachGoal(at now: Date = Date()) -> Bool {
+        elapsedSeconds(at: now) >= targetDurationSeconds
+    }
+
+    public func currentPhase(at now: Date = Date()) -> FastingMetabolicPhase {
+        FastingMetabolicPhase.phase(forElapsedHours: elapsedHours(at: now))
+    }
+
+    public var planBadge: String {
+        if let preset = FastingPreset(rawValue: presetRaw), preset != .custom {
+            return preset.displayLabel
+        }
+        if abs(targetHours.rounded() - targetHours) < 0.05 {
+            return "\(Int(targetHours.rounded()))h"
+        }
+        return String(format: "%.1fh", targetHours)
+    }
+}
+
+public struct FastingStats: Equatable, Sendable {
+    public let totalCompletedCount: Int
+    public let goalMetCount: Int
+    public let currentStreak: Int
+    public let averageCompletedHours: Double
+    public let longestFastHours: Double
+
+    public init(
+        totalCompletedCount: Int = 0,
+        goalMetCount: Int = 0,
+        currentStreak: Int = 0,
+        averageCompletedHours: Double = 0,
+        longestFastHours: Double = 0
+    ) {
+        self.totalCompletedCount = totalCompletedCount
+        self.goalMetCount = goalMetCount
+        self.currentStreak = currentStreak
+        self.averageCompletedHours = averageCompletedHours
+        self.longestFastHours = longestFastHours
     }
 }

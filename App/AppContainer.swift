@@ -16,6 +16,7 @@ public final class AppContainer: ObservableObject {
     public let energyEngine: EnergyEngine
     public let healthKitService: HealthKitService
     public let analyticsEngine: ReportsAnalyticsEngine
+    public let fastingService: FastingService
 
     @Published public var userProfile: UserProfile
     @Published public var referenceStats: ReferenceDBStats?
@@ -69,6 +70,7 @@ public final class AppContainer: ObservableObject {
         self.energyEngine = energy
         self.healthKitService = HealthKitService()
         self.analyticsEngine = ReportsAnalyticsEngine(database: db, energyEngine: energy)
+        self.fastingService = FastingService(database: db)
 
         self.userProfile = (try? db.loadUserProfile()) ?? UserProfile()
         self.referenceStats = db.referenceStats()
