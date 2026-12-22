@@ -264,13 +264,14 @@ struct TodayView: View {
         let macroReport = NutritionHealthAdvisor.evaluateMacros(
             macros: totalEatenMacros,
             calorieBudgetKcal: budget,
-            profile: container.userProfile
+            profile: container.userProfile,
+            meals: todayMeals
         )
         let proteinItem = macroReport.item(for: .protein)
         let proteinBarColor: Color = {
             switch proteinItem?.status {
             case .optimal: return .green
-            case .low: return .orange
+            case .low, .watch: return .orange
             default: return .blue
             }
         }()
@@ -395,10 +396,18 @@ struct TodayView: View {
                     }
 
                     ForEach(macroReport.warnings) { warning in
+                        let iconName: String = {
+                            switch warning.status {
+                            case .high: return "arrow.up.circle.fill"
+                            case .watch: return "eye.circle.fill"
+                            default: return "arrow.down.circle.fill"
+                            }
+                        }()
+                        let iconColor: Color = warning.status == .high ? .red : .orange
                         HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: warning.status == .high ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                            Image(systemName: iconName)
                                 .font(.caption2)
-                                .foregroundStyle(warning.status == .high ? Color.red : Color.orange)
+                                .foregroundStyle(iconColor)
                                 .padding(.top, 2)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(warning.headline)
@@ -710,6 +719,50 @@ struct TodayView: View {
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
             } else {
+                if activeMacro == .sugar,
+                   (macroReport.sugarBreakdown.hasFreeSugar || macroReport.sugarBreakdown.hasWholeFoodSugar) {
+                    let sugarCap = Int((macroReport.item(for: .sugar)?.targetGrams ?? AppConfig.MacroThresholds.sugarFloorMaxG).rounded())
+                    let freeStatusColor: Color = {
+                        switch macroReport.item(for: .sugar)?.status {
+                        case .high: return .red
+                        case .watch: return .orange
+                        default: return .purple
+                        }
+                    }()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "drop.fill")
+                                    .font(.system(size: 9))
+                                Text("Free/Added: \(formatMacroGrams(macroReport.sugarBreakdown.freeSugarG)) (≤\(sugarCap)g)")
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(freeStatusColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(freeStatusColor.opacity(0.12))
+                            .clipShape(Capsule())
+
+                            if macroReport.sugarBreakdown.hasWholeFoodSugar {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "leaf.fill")
+                                        .font(.system(size: 9))
+                                    Text("Whole food: \(formatMacroGrams(macroReport.sugarBreakdown.wholeFoodSugarG))")
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(Color.green)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.12))
+                                .clipShape(Capsule())
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 HStack {
                     Text("\(activeMacro.displayName) sources (\(formatMacroGrams(activeTotal)) total)")
                         .font(.caption.weight(.semibold))
@@ -746,12 +799,22 @@ struct TodayView: View {
                                 Text("\(entry.loggedAt.formatted(date: .omitted, time: .shortened)) • \(entry.mealContext.displayName)")
                                     .font(.caption2)
                                     .foregroundStyle(Color.secondary)
+                                if activeMacro == .sugar,
+                                   entry.itemBreakdown.count == 1,
+                                   let cat = entry.itemBreakdown.first?.sugarCategory {
+                                    Text("• \(cat.shortBadge)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(cat == .freeSugar ? Color.orange : Color.green)
+                                }
                                 Spacer()
                             }
 
                             if entry.itemBreakdown.count > 1 {
-                                let parts = entry.itemBreakdown.prefix(4).map {
-                                    "\($0.itemName) \(formatMacroGrams($0.grams))"
+                                let parts = entry.itemBreakdown.prefix(4).map { item -> String in
+                                    if activeMacro == .sugar, let cat = item.sugarCategory {
+                                        return "\(item.itemName) \(formatMacroGrams(item.grams)) [\(cat.compactTag)]"
+                                    }
+                                    return "\(item.itemName) \(formatMacroGrams(item.grams))"
                                 }.joined(separator: " • ")
                                 Text(parts)
                                     .font(.caption2)
@@ -771,7 +834,7 @@ struct TodayView: View {
     private func macroColor(for kind: MacroKind, assessment: MacroAssessmentItem?) -> Color {
         if let status = assessment?.status {
             if status == .high { return .red }
-            if status == .low { return .orange }
+            if status == .low || status == .watch { return .orange }
         }
         switch kind {
         case .protein: return .blue
@@ -801,7 +864,7 @@ struct TodayView: View {
         let accent: Color = {
             switch status {
             case .high: return .red
-            case .low: return .orange
+            case .low, .watch: return .orange
             case .optimal: return .green
             case .neutral: return color
             }
@@ -824,6 +887,12 @@ struct TodayView: View {
                 Text("▲ High")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Color.red)
+            } else if status == .watch {
+                Text(assessment?.customLimitLabel ?? "• Watch")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Color.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             } else if status == .low {
                 Text("▼ Low")
                     .font(.system(size: 9, weight: .bold))
@@ -834,8 +903,10 @@ struct TodayView: View {
                     .foregroundStyle(Color.green)
             } else if let limit = assessment?.shortLimitLabel {
                 Text(limit)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: 8.5, weight: .medium))
                     .foregroundStyle(Color.secondary.opacity(0.75))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
         }
         .frame(maxWidth: .infinity)

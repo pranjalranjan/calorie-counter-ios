@@ -151,7 +151,8 @@ public final class NutritionConsultantService: Sendable {
         let macroReport = NutritionHealthAdvisor.evaluateMacros(
             macros: eatenMacros,
             calorieBudgetKcal: budget,
-            profile: profile
+            profile: profile,
+            meals: todayMeals
         )
 
         let todayMicroRows = ReportsAnalyticsEngine.computeMicronutrientStatuses(
@@ -291,11 +292,21 @@ public final class NutritionConsultantService: Sendable {
             "Remaining: \(Int(snapshot.remainingBudgetKcal.rounded())) kcal | " +
             "Current Net Deficit vs Burn: \(Int(snapshot.netDeficitKcal.rounded())) kcal"
         )
+        let sugarSplit = snapshot.macroReport.sugarBreakdown
+        let sugarSummary: String = {
+            let total = Int(snapshot.eatenMacros.sugarG.rounded())
+            guard sugarSplit.hasWholeFoodSugar || sugarSplit.hasFreeSugar else {
+                return "Sugar \(total)g"
+            }
+            let free = Int(sugarSplit.freeSugarG.rounded())
+            let whole = Int(sugarSplit.wholeFoodSugarG.rounded())
+            return "Sugar \(total)g (est. \(free)g free/juice/added; \(whole)g whole fruit/dairy)"
+        }()
         lines.append(
             "- Macros So Far: Protein \(Int(snapshot.eatenMacros.proteinG.rounded()))/\(Int(profile.dailyProteinTargetG.rounded()))g | " +
             "Carbs \(Int(snapshot.eatenMacros.carbsG.rounded()))g | Fat \(Int(snapshot.eatenMacros.fatG.rounded()))g " +
             "(Sat. Fat \(Int(snapshot.eatenMacros.saturatedFatG.rounded()))g) | " +
-            "Fiber \(Int(snapshot.eatenMacros.fiberG.rounded()))g | Sugar \(Int(snapshot.eatenMacros.sugarG.rounded()))g"
+            "Fiber \(Int(snapshot.eatenMacros.fiberG.rounded()))g | \(sugarSummary)"
         )
 
         if let fast = snapshot.activeFast {

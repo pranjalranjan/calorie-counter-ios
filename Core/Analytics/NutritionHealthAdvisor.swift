@@ -27,21 +27,75 @@ public enum MacroKind: String, CaseIterable, Identifiable, Sendable {
 public enum MacroHealthStatus: String, Equatable, Sendable {
     case optimal
     case neutral
+    case watch
     case low
     case high
 
     public var isWarning: Bool {
-        self == .low || self == .high
+        self == .low || self == .high || self == .watch
     }
 
     public var shortBadge: String? {
         switch self {
         case .high: return "High"
+        case .watch: return "Watch"
         case .low: return "Low"
         case .optimal: return "Hit"
         case .neutral: return nil
         }
     }
+}
+
+public enum SugarSourceCategory: String, Equatable, Sendable {
+    case freeSugar = "free_sugar"
+    case wholeFood = "whole_food"
+
+    public var shortBadge: String {
+        switch self {
+        case .freeSugar: return "Free / Added"
+        case .wholeFood: return "Whole food"
+        }
+    }
+
+    public var compactTag: String {
+        switch self {
+        case .freeSugar: return "Free"
+        case .wholeFood: return "Whole"
+        }
+    }
+}
+
+public struct SugarSourceBreakdown: Equatable, Sendable {
+    public let totalSugarG: Double
+    public let freeSugarG: Double
+    public let wholeFoodSugarG: Double
+    public let topFreeSources: [MacroItemContributor]
+    public let topWholeFoodSources: [MacroItemContributor]
+
+    public init(
+        totalSugarG: Double,
+        freeSugarG: Double,
+        wholeFoodSugarG: Double,
+        topFreeSources: [MacroItemContributor],
+        topWholeFoodSources: [MacroItemContributor]
+    ) {
+        self.totalSugarG = totalSugarG
+        self.freeSugarG = freeSugarG
+        self.wholeFoodSugarG = wholeFoodSugarG
+        self.topFreeSources = topFreeSources
+        self.topWholeFoodSources = topWholeFoodSources
+    }
+
+    public static let zero = SugarSourceBreakdown(
+        totalSugarG: 0,
+        freeSugarG: 0,
+        wholeFoodSugarG: 0,
+        topFreeSources: [],
+        topWholeFoodSources: []
+    )
+
+    public var hasWholeFoodSugar: Bool { wholeFoodSugarG >= 1.0 }
+    public var hasFreeSugar: Bool { freeSugarG >= 1.0 }
 }
 
 public struct MacroAssessmentItem: Identifiable, Equatable, Sendable {
@@ -53,8 +107,32 @@ public struct MacroAssessmentItem: Identifiable, Equatable, Sendable {
     public let status: MacroHealthStatus
     public let headline: String
     public let guidance: String
+    public let customLimitLabel: String?
+
+    public init(
+        kind: MacroKind,
+        grams: Double,
+        targetGrams: Double,
+        isUpperLimit: Bool,
+        status: MacroHealthStatus,
+        headline: String,
+        guidance: String,
+        customLimitLabel: String? = nil
+    ) {
+        self.kind = kind
+        self.grams = grams
+        self.targetGrams = targetGrams
+        self.isUpperLimit = isUpperLimit
+        self.status = status
+        self.headline = headline
+        self.guidance = guidance
+        self.customLimitLabel = customLimitLabel
+    }
 
     public var shortLimitLabel: String {
+        if let customLimitLabel {
+            return customLimitLabel
+        }
         let rounded = Int(targetGrams.rounded())
         return isUpperLimit ? "≤\(rounded)g" : "\(rounded)g"
     }
@@ -64,6 +142,19 @@ public struct MacroAssessmentReport: Equatable, Sendable {
     public let calorieBudgetKcal: Double
     public let itemsByKind: [MacroKind: MacroAssessmentItem]
     public let warnings: [MacroAssessmentItem]
+    public let sugarBreakdown: SugarSourceBreakdown
+
+    public init(
+        calorieBudgetKcal: Double,
+        itemsByKind: [MacroKind: MacroAssessmentItem],
+        warnings: [MacroAssessmentItem],
+        sugarBreakdown: SugarSourceBreakdown = .zero
+    ) {
+        self.calorieBudgetKcal = calorieBudgetKcal
+        self.itemsByKind = itemsByKind
+        self.warnings = warnings
+        self.sugarBreakdown = sugarBreakdown
+    }
 
     public func item(for kind: MacroKind) -> MacroAssessmentItem? {
         itemsByKind[kind]
@@ -99,13 +190,15 @@ public struct MicronutrientAdvisory: Identifiable, Equatable, Sendable {
 // MARK: - Deterministic Health Advisor
 
 /// Evidence-based, 100% on-device nutrition advisor evaluating daily macros against weight-loss
-/// thresholds and flagging both underbudget and overbudget micronutrients with diet-safe guidance.
+/// thresholds (applying the WHO 10% cap to free/added sugars rather than whole fruit/plain dairy)
+/// and flagging both underbudget and overbudget micronutrients with diet-safe guidance.
 public enum NutritionHealthAdvisor {
 
     public static func evaluateMacros(
         macros: MacroNutrients,
         calorieBudgetKcal: Double,
-        profile: UserProfile
+        profile: UserProfile,
+        meals: [MealLog] = []
     ) -> MacroAssessmentReport {
         let budget = max(1200.0, calorieBudgetKcal)
         let proteinTarget = max(40.0, profile.dailyProteinTargetG)
@@ -121,6 +214,7 @@ public enum NutritionHealthAdvisor {
         let fiberTargetG = max(sexFiberFloor, (budget / 1000.0) * AppConfig.MacroThresholds.fiberGramsPer1000Kcal)
 
         let budgetFractionEaten = macros.kcal / budget
+        let sugarBreakdown = meals.isEmpty ? SugarSourceBreakdown.zero : analyzeSugarSources(meals: meals)
 
         // 1. Protein
         let proteinStatus: MacroHealthStatus
@@ -142,42 +236,106 @@ public enum NutritionHealthAdvisor {
             proteinGuidance = "Aim for ~25–35g protein per meal to stay full in a deficit."
         }
 
-        // 2. Sugar
+        // 2. Sugar (WHO 10% cap applied to Free / Added Sugars & Juices when meal sources are known)
         let sugarStatus: MacroHealthStatus
         let sugarHeadline: String
         let sugarGuidance: String
-        if macros.sugarG > sugarCapG {
-            sugarStatus = .high
-            sugarHeadline = "Sugar high (\(Int(macros.sugarG.rounded()))g vs ≤\(Int(sugarCapG.rounded()))g limit)"
-            sugarGuidance = "Excess sugar spikes blood glucose and triggers cravings without keeping you full. Skip sweet drinks, desserts, and glazed sauces for the rest of today."
+        let sugarCustomLimitLabel: String?
+        let roundedSugarCap = Int(sugarCapG.rounded())
+        let roundedTotalSugar = Int(macros.sugarG.rounded())
+
+        if !meals.isEmpty && macros.sugarG >= 0.5 {
+            let freeG = sugarBreakdown.freeSugarG
+            let wholeG = sugarBreakdown.wholeFoodSugarG
+            let roundedFree = Int(freeG.rounded())
+            let roundedWhole = Int(wholeG.rounded())
+            let topFreeText = formatTopSources(sugarBreakdown.topFreeSources, limit: 2)
+            let topWholeText = formatTopSources(sugarBreakdown.topWholeFoodSources, limit: 2)
+
+            sugarCustomLimitLabel = sugarBreakdown.hasWholeFoodSugar
+                ? "\(roundedFree)g free/≤\(roundedSugarCap)g"
+                : nil
+
+            if freeG > sugarCapG {
+                sugarStatus = .high
+                sugarHeadline = "Free sugar high (\(roundedFree)g free vs ≤\(roundedSugarCap)g limit)"
+                if let topFreeText {
+                    let wholeClause = sugarBreakdown.hasWholeFoodSugar
+                        ? " (plus ~\(roundedWhole)g from whole fruit/dairy)"
+                        : ""
+                    sugarGuidance = "Led by \(topFreeText)\(wholeClause). Excess free sugar spikes blood glucose without keeping you full — skip sweet drinks, juices, and desserts for the rest of today."
+                } else {
+                    sugarGuidance = "Excess free sugar spikes blood glucose and triggers cravings without keeping you full. Skip sweet drinks, juices, and desserts for the rest of today."
+                }
+            } else if macros.sugarG > sugarCapG && freeG >= sugarCapG * AppConfig.MacroThresholds.freeSugarWatchFractionOfCap {
+                sugarStatus = .watch
+                sugarHeadline = "Sugar \(roundedTotalSugar)g total (\(roundedFree)g free vs ≤\(roundedSugarCap)g cap)"
+                if let topFreeText, let topWholeText {
+                    sugarGuidance = "Free sugar is mostly from \(topFreeText); the remaining ~\(roundedWhole)g came from whole foods (\(topWholeText)). Keep remaining drinks and snacks unsweetened."
+                } else if let topFreeText {
+                    sugarGuidance = "Free sugar is mostly from \(topFreeText) — you're close to your ≤\(roundedSugarCap)g free-sugar cap, so skip sweet drinks or desserts next."
+                } else {
+                    sugarGuidance = "Free sugar is approaching your ≤\(roundedSugarCap)g cap; keep remaining drinks and snacks unsweetened."
+                }
+            } else if macros.sugarG > sugarCapG {
+                // High total sugar driven primarily by intact whole fruit / plain dairy -> stay calm, no red alarm
+                sugarStatus = .neutral
+                sugarHeadline = "Sugar \(roundedTotalSugar)g total (\(roundedFree)g free vs ≤\(roundedSugarCap)g cap)"
+                if let topWholeText {
+                    sugarGuidance = "Mostly intrinsic sugar from whole foods (\(topWholeText)) — free/added sugar (\(roundedFree)g) is comfortably within your ≤\(roundedSugarCap)g limit."
+                } else {
+                    sugarGuidance = "Mostly intrinsic sugar from whole foods — free/added sugar is comfortably within your ≤\(roundedSugarCap)g limit."
+                }
+            } else {
+                sugarStatus = .neutral
+                sugarHeadline = sugarBreakdown.hasWholeFoodSugar
+                    ? "Sugar \(roundedTotalSugar)g (\(roundedFree)g free / ≤\(roundedSugarCap)g cap)"
+                    : "Sugar \(roundedTotalSugar)g (limit ≤\(roundedSugarCap)g)"
+                sugarGuidance = "Keeping free/added sugar under \(roundedSugarCap)g helps curb cravings and supports fat loss."
+            }
         } else {
-            sugarStatus = .neutral
-            sugarHeadline = "Sugar \(Int(macros.sugarG.rounded()))g (limit ≤\(Int(sugarCapG.rounded()))g)"
-            sugarGuidance = "Keeping sugar under \(Int(sugarCapG.rounded()))g helps curb cravings and supports fat loss."
+            sugarCustomLimitLabel = nil
+            if macros.sugarG > sugarCapG {
+                sugarStatus = .high
+                sugarHeadline = "Sugar high (\(roundedTotalSugar)g vs ≤\(roundedSugarCap)g limit)"
+                sugarGuidance = "Excess sugar spikes blood glucose and triggers cravings without keeping you full. Skip sweet drinks, juices, desserts, and glazed sauces for the rest of today."
+            } else {
+                sugarStatus = .neutral
+                sugarHeadline = "Sugar \(roundedTotalSugar)g (limit ≤\(roundedSugarCap)g)"
+                sugarGuidance = "Keeping free/added sugar under \(roundedSugarCap)g helps curb cravings and supports fat loss."
+            }
         }
 
-        // 3. Fat
+        // 3. Fat (source-aware when meals are present)
         let fatStatus: MacroHealthStatus
         let fatHeadline: String
         let fatGuidance: String
         if macros.fatG > fatCapG {
             fatStatus = .high
             fatHeadline = "Fat high (\(Int(macros.fatG.rounded()))g vs ≤\(Int(fatCapG.rounded()))g target)"
-            fatGuidance = "At 9 kcal/g, extra oil, ghee, cheese, or fried coatings rapidly shrink your calorie deficit. Favor tawa-roasted, grilled, or air-fried options next."
+            if let topFat = formatTopItemContributors(for: .fat, meals: meals, limit: 2) {
+                fatGuidance = "Led by \(topFat). At 9 kcal/g, extra oil, ghee, cheese, or creamy curries shrink your deficit quickly — favor lighter tawa-roasted or grilled options next."
+            } else {
+                fatGuidance = "At 9 kcal/g, extra oil, ghee, cheese, or fried coatings rapidly shrink your calorie deficit. Favor tawa-roasted, grilled, or air-fried options next."
+            }
         } else {
             fatStatus = .neutral
             fatHeadline = "Fat \(Int(macros.fatG.rounded()))g (target ≤\(Int(fatCapG.rounded()))g)"
             fatGuidance = "Healthy fats are within your daily fat-loss range."
         }
 
-        // 4. Saturated Fat
+        // 4. Saturated Fat (source-aware when meals are present)
         let satFatStatus: MacroHealthStatus
         let satFatHeadline: String
         let satFatGuidance: String
         if macros.saturatedFatG > satFatCapG {
             satFatStatus = .high
             satFatHeadline = "Saturated fat high (\(Int(macros.saturatedFatG.rounded()))g vs ≤\(Int(satFatCapG.rounded()))g limit)"
-            satFatGuidance = "High saturated fat (butter, ghee, cream, coconut milk, pastries) raises LDL cholesterol. Keep remaining meals lighter."
+            if let topSat = formatTopItemContributors(for: .saturatedFat, meals: meals, limit: 2) {
+                satFatGuidance = "Led by \(topSat). Keep remaining meals lighter on butter, ghee, cream, and full-fat cheese."
+            } else {
+                satFatGuidance = "High saturated fat (butter, ghee, cream, coconut milk, pastries) raises LDL cholesterol. Keep remaining meals lighter."
+            }
         } else {
             satFatStatus = .neutral
             satFatHeadline = "Saturated fat \(Int(macros.saturatedFatG.rounded()))g (limit ≤\(Int(satFatCapG.rounded()))g)"
@@ -204,14 +362,18 @@ public enum NutritionHealthAdvisor {
             fiberGuidance = "Build toward \(Int(fiberTargetG.rounded()))g/day using lentils, whole grains, and vegetables."
         }
 
-        // 6. Carbs
+        // 6. Carbs (source-aware when meals are present)
         let carbsStatus: MacroHealthStatus
         let carbsHeadline: String
         let carbsGuidance: String
         if macros.carbsG > carbsCapG {
             carbsStatus = .high
             carbsHeadline = "Carbs high (\(Int(macros.carbsG.rounded()))g vs ≤\(Int(carbsCapG.rounded()))g target)"
-            carbsGuidance = "Heavy carbs can crowd out protein and push you over budget. Trim white rice/naan portions and add protein or veggies instead."
+            if let topCarbs = formatTopItemContributors(for: .carbs, meals: meals, limit: 2) {
+                carbsGuidance = "Led by \(topCarbs). Trim starch portions next and add protein or veggies to stay within budget."
+            } else {
+                carbsGuidance = "Heavy carbs can crowd out protein and push you over budget. Trim white rice/naan portions and add protein or veggies instead."
+            }
         } else {
             carbsStatus = .neutral
             carbsHeadline = "Carbs \(Int(macros.carbsG.rounded()))g (target ≤\(Int(carbsCapG.rounded()))g)"
@@ -220,7 +382,7 @@ public enum NutritionHealthAdvisor {
 
         let items: [MacroAssessmentItem] = [
             MacroAssessmentItem(kind: .protein, grams: macros.proteinG, targetGrams: proteinTarget, isUpperLimit: false, status: proteinStatus, headline: proteinHeadline, guidance: proteinGuidance),
-            MacroAssessmentItem(kind: .sugar, grams: macros.sugarG, targetGrams: sugarCapG, isUpperLimit: true, status: sugarStatus, headline: sugarHeadline, guidance: sugarGuidance),
+            MacroAssessmentItem(kind: .sugar, grams: macros.sugarG, targetGrams: sugarCapG, isUpperLimit: true, status: sugarStatus, headline: sugarHeadline, guidance: sugarGuidance, customLimitLabel: sugarCustomLimitLabel),
             MacroAssessmentItem(kind: .fat, grams: macros.fatG, targetGrams: fatCapG, isUpperLimit: true, status: fatStatus, headline: fatHeadline, guidance: fatGuidance),
             MacroAssessmentItem(kind: .fiber, grams: macros.fiberG, targetGrams: fiberTargetG, isUpperLimit: false, status: fiberStatus, headline: fiberHeadline, guidance: fiberGuidance),
             MacroAssessmentItem(kind: .carbs, grams: macros.carbsG, targetGrams: carbsCapG, isUpperLimit: true, status: carbsStatus, headline: carbsHeadline, guidance: carbsGuidance),
@@ -230,7 +392,12 @@ public enum NutritionHealthAdvisor {
         let dict = Dictionary(uniqueKeysWithValues: items.map { ($0.kind, $0) })
         // Priority order for weight-loss warnings: Sugar -> Fat -> Fiber -> Sat Fat -> Carbs -> Protein
         let warnings = items.filter { $0.status.isWarning }
-        return MacroAssessmentReport(calorieBudgetKcal: budget, itemsByKind: dict, warnings: warnings)
+        return MacroAssessmentReport(
+            calorieBudgetKcal: budget,
+            itemsByKind: dict,
+            warnings: warnings,
+            sugarBreakdown: sugarBreakdown
+        )
     }
 
     /// Generates actionable, strictly diet-compliant advisories for any underbudget or overbudget micronutrient.
@@ -442,6 +609,150 @@ public enum NutritionHealthAdvisor {
         return String(format: "%.1f", value)
     }
 
+    // MARK: - Free / Added Sugar vs. Whole-Food Intrinsic Sugar Classification (WHO-Aligned)
+
+    private static let freeSugarRegex = try! NSRegularExpression(
+        pattern: #"\b(juice|saft|nektar|nectar|smoothie|multivitamin|soda|cola|limo|limonade|lemonade|iced tea|ice tea|eistee|charitea|fanta|sprite|energy drink|soft drink|fruit squash|lemon squash|orange squash|sharbat|sherbet|lassi|milkshake|shake|frappe|chai latte|matcha latte|hot chocolate|cocoa drink|ovaltine|ovomaltine|sugar|zucker|honey|honig|jaggery|gur|syrup|sirup|agave|molasses|caramel|jam|marmalade|konfitüre|jelly|compote|cake|kuchen|torte|pastry|croissant|gipfeli|muffin|cupcake|brownie|cookie|biscuit|keks|donut|doughnut|waffle|pancake|crepe|crêpe|chocolate|schokolade|candy|sweet|sweets|dessert|ice cream|gelato|glace|sorbet|pudding|custard|tiramisu|cheesecake|halwa|kheer|payasam|gulab jamun|jalebi|ladoo|laddu|barfi|burfi|rasgulla|rasmalai|mithai|peda|mysore pak|soan papdi|granola|muesli bar|protein bar|oat bar|cereal|cornflakes|nutella|spread|frosting|glaze|glazed|sweetened|flavored|flavoured|candied|dried fruit|raisin|raisins|sultana|dates|prunes|dried mango|ketchup|bbq|teriyaki|sweet chili|sweet chilli|sweet & sour|fruchtjoghurt)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let wholeFruitVegGrainRegex = try! NSRegularExpression(
+        pattern: #"\b(apple|apfel|banana|banane|orange|mandarin|clementine|tangerine|pear|birne|grape|grapes|trauben|berry|berries|strawberry|strawberries|erdbeere|blueberry|blueberries|heidelbeere|raspberry|raspberries|himbeere|blackberry|mango|papaya|guava|amrood|pomegranate|anar|watermelon|melon|cantaloupe|kiwi|pineapple|ananas|peach|pfirsich|nectarine|plum|pflaume|apricot|aprikose|cherry|cherries|kirsche|fig|feige|lychee|chikoo|sapota|custard apple|sitaphal|grapefruit|pomelo|passion fruit|dragon fruit|fruit bowl|fruit salad|fresh fruit|tomato|carrot|onion|beet|beetroot|sweet potato|potato|pea|peas|corn|bell pepper|capsicum|broccoli|cauliflower|spinach|palak|cabbage|cucumber|zucchini|eggplant|brinjal|okra|bhindi|pumpkin|butternut|dal|daal|lentil|chickpea|chana|chole|rajma|beans|moong|masoor|toor|urad|sambar|rasam|sabzi|subzi|bharta|roti|chapati|phulka|oats|oatmeal|porridge|quinoa|salad|sprouts)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let plainDairyRegex = try! NSRegularExpression(
+        pattern: #"\b(milk|vollmilch|milch|curd|dahi|yogurt|yoghurt|joghurt|greek yogurt|skyr|quark|buttermilk|chaas|kefir|paneer|cottage cheese|ricotta|mozzarella|cheese|käse)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let flavoredDairyModifierRegex = try! NSRegularExpression(
+        pattern: #"\b(fruit|frucht|berry|strawberry|blueberry|raspberry|mango|peach|apricot|vanilla|vanille|chocolate|choco|mocha|coffee|caramel|honey|maple|stracciatella|coconut|sweet|sugar|flavored|flavoured|blended)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let unsweetenedRegex = try! NSRegularExpression(
+        pattern: #"\b(unsweetened|no added sugar|zero sugar|sugar[- ]?free|ohne zuckerzusatz|ungesüsst)\b"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Classifies an item's sugar into WHO-aligned Free/Added Sugar (juices, smoothies, sodas,
+    /// sweets, desserts, honey/syrups, flavored dairy, packaged snacks) vs. Intrinsic Whole-Food Sugar
+    /// (intact whole fruits, vegetables, legumes, and plain unsweetened dairy).
+    public static func classifySugarSource(
+        itemName: String,
+        sourceType: NutritionSourceType,
+        mealContext: MealContext,
+        sugarPer100g: Double = 0
+    ) -> SugarSourceCategory {
+        let trimmed = itemName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+
+        // 1. Free-sugar keywords checked first so "apple juice", "banana cake", "mango lassi" count as free sugar.
+        if freeSugarRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
+            // Preserve plain unsweetened dairy/plant milks explicitly marked "unsweetened" unless it's a juice/soda
+            let isExplicitlyUnsweetened = unsweetenedRegex.firstMatch(in: trimmed, options: [], range: range) != nil
+            let isPlainDairy = plainDairyRegex.firstMatch(in: trimmed, options: [], range: range) != nil
+            if isExplicitlyUnsweetened && isPlainDairy {
+                return .wholeFood
+            }
+            return .freeSugar
+        }
+
+        // 2. Plain unsweetened dairy (milk, curd/dahi, plain yogurt, skyr, paneer) vs. fruit/flavored dairy.
+        if plainDairyRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
+            if flavoredDairyModifierRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
+                return .freeSugar
+            }
+            return .wholeFood
+        }
+
+        // 3. Intact whole fruits, vegetables, legumes, and home staples.
+        if wholeFruitVegGrainRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
+            return .wholeFood
+        }
+
+        // 4. Conservative fallback for packaged retail items (EU labels only list total sugar)
+        //    and high-sugar restaurant dishes (glazed sauces / sweetened curries).
+        if sourceType == .openFoodFacts || mealContext == .packaged {
+            return .freeSugar
+        }
+        if mealContext == .restaurant && sugarPer100g >= 8.0 {
+            return .freeSugar
+        }
+        return .wholeFood
+    }
+
+    /// Aggregates today's meals into estimated Free / Added sugar vs. Whole-Food intrinsic sugar
+    /// along with ranked top items in each bucket.
+    public static func analyzeSugarSources(meals: [MealLog]) -> SugarSourceBreakdown {
+        var totalG = 0.0
+        var freeG = 0.0
+        var wholeG = 0.0
+        var freeByName: [String: Double] = [:]
+        var wholeByName: [String: Double] = [:]
+
+        for meal in meals {
+            for item in meal.items {
+                let sugarG = item.computedNutrition.macros.sugarG
+                guard sugarG >= 0.1 else { continue }
+                totalG += sugarG
+                let cat = classifySugarSource(
+                    itemName: item.name,
+                    sourceType: item.sourceType,
+                    mealContext: meal.mealContext,
+                    sugarPer100g: item.per100g.macros.sugarG
+                )
+                switch cat {
+                case .freeSugar:
+                    freeG += sugarG
+                    freeByName[item.name, default: 0] += sugarG
+                case .wholeFood:
+                    wholeG += sugarG
+                    wholeByName[item.name, default: 0] += sugarG
+                }
+            }
+        }
+
+        let topFree = freeByName
+            .map { MacroItemContributor(id: "free_\($0.key)", itemName: $0.key, grams: $0.value, sugarCategory: .freeSugar) }
+            .sorted { $0.grams > $1.grams }
+        let topWhole = wholeByName
+            .map { MacroItemContributor(id: "whole_\($0.key)", itemName: $0.key, grams: $0.value, sugarCategory: .wholeFood) }
+            .sorted { $0.grams > $1.grams }
+
+        return SugarSourceBreakdown(
+            totalSugarG: totalG,
+            freeSugarG: freeG,
+            wholeFoodSugarG: wholeG,
+            topFreeSources: topFree,
+            topWholeFoodSources: topWhole
+        )
+    }
+
+    private static func formatTopSources(_ items: [MacroItemContributor], limit: Int) -> String? {
+        let top = items.filter { $0.grams >= 1.0 }.prefix(limit)
+        guard !top.isEmpty else { return nil }
+        return top.map { "\($0.itemName) (\(Int($0.grams.rounded()))g)" }.joined(separator: " & ")
+    }
+
+    private static func formatTopItemContributors(for kind: MacroKind, meals: [MealLog], limit: Int) -> String? {
+        guard !meals.isEmpty else { return nil }
+        var totalsByName: [String: Double] = [:]
+        for meal in meals {
+            for item in meal.items {
+                let g = macroValue(of: kind, in: item.computedNutrition.macros)
+                if g >= 1.0 {
+                    totalsByName[item.name, default: 0] += g
+                }
+            }
+        }
+        let sorted = totalsByName
+            .map { MacroItemContributor(id: $0.key, itemName: $0.key, grams: $0.value) }
+            .sorted { $0.grams > $1.grams }
+        return formatTopSources(sorted, limit: limit)
+    }
+
     // MARK: - Macro Source Attribution (Meal & Item Breakdown)
 
     public static func macroValue(of kind: MacroKind, in macros: MacroNutrients) -> Double {
@@ -482,7 +793,20 @@ public enum NutritionHealthAdvisor {
             let itemBreakdown: [MacroItemContributor] = meal.items.compactMap { item in
                 let g = macroValue(of: kind, in: item.computedNutrition.macros)
                 guard g >= 0.1 else { return nil }
-                return MacroItemContributor(id: item.id, itemName: item.name, grams: g)
+                let sugarCategory: SugarSourceCategory? = (kind == .sugar)
+                    ? classifySugarSource(
+                        itemName: item.name,
+                        sourceType: item.sourceType,
+                        mealContext: meal.mealContext,
+                        sugarPer100g: item.per100g.macros.sugarG
+                    )
+                    : nil
+                return MacroItemContributor(
+                    id: item.id,
+                    itemName: item.name,
+                    grams: g,
+                    sugarCategory: sugarCategory
+                )
             }.sorted { $0.grams > $1.grams }
 
             let title: String
@@ -521,11 +845,18 @@ public struct MacroItemContributor: Identifiable, Equatable, Sendable {
     public let id: String
     public let itemName: String
     public let grams: Double
+    public let sugarCategory: SugarSourceCategory?
 
-    public init(id: String, itemName: String, grams: Double) {
+    public init(
+        id: String,
+        itemName: String,
+        grams: Double,
+        sugarCategory: SugarSourceCategory? = nil
+    ) {
         self.id = id
         self.itemName = itemName
         self.grams = grams
+        self.sugarCategory = sugarCategory
     }
 }
 
