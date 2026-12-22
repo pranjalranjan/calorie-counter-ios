@@ -7,6 +7,7 @@ struct MealReviewSheet: View {
     let initialDraft: MealDraft
     let inputText: String?
     let rawImageData: Data?
+    let editingMeal: MealLog?
     let onSaved: (MealSaveOutcome) -> Void
 
     @EnvironmentObject private var container: AppContainer
@@ -35,11 +36,13 @@ struct MealReviewSheet: View {
         initialDraft: MealDraft,
         inputText: String?,
         rawImageData: Data?,
+        editingMeal: MealLog? = nil,
         onSaved: @escaping (MealSaveOutcome) -> Void
     ) {
         self.initialDraft = initialDraft
         self.inputText = inputText
         self.rawImageData = rawImageData
+        self.editingMeal = editingMeal
         self.onSaved = onSaved
         _draft = State(initialValue: initialDraft)
     }
@@ -57,14 +60,14 @@ struct MealReviewSheet: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Review & Edit Meal")
+            .navigationTitle(editingMeal != nil ? "Edit Saved Meal" : "Review & Edit Meal")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save Meal") {
+                    Button(editingMeal != nil ? "Save Changes" : "Save Meal") {
                         saveMeal()
                     }
                     .fontWeight(.semibold)
@@ -98,6 +101,17 @@ struct MealReviewSheet: View {
         Section {
             TextField("Meal title", text: $draft.summary)
                 .font(.headline)
+
+            if let existing = editingMeal {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("Editing entry from \(existing.loggedAt.formatted(date: .abbreviated, time: .shortened)) • recalculates day totals (0 API calls)")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                }
+            }
 
             Picker(
                 "Context",
@@ -607,8 +621,14 @@ struct MealReviewSheet: View {
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Nutrition Lookup Audit (\(draft.toolTrace.count) tool calls)")
-                        .font(.caption)
+                    if editingMeal != nil && draft.apiUsage.totalAPICalls == 0 {
+                        Text("On-Device Edit Audit")
+                            .font(.caption)
+                    } else {
+                        let callWord = draft.toolTrace.count == 1 ? "call" : "calls"
+                        Text("Nutrition Lookup Audit (\(draft.toolTrace.count) tool \(callWord))")
+                            .font(.caption)
+                    }
                     Text(draft.apiUsage.compactBadgeLabel)
                         .font(.caption2)
                         .foregroundStyle(Color.secondary)
@@ -768,13 +788,22 @@ struct MealReviewSheet: View {
     private func saveMeal() {
         saveError = nil
         do {
-            let outcome = try container.learningService.saveConfirmedMeal(
-                initialDraft: initialDraft,
-                editedDraft: draft,
-                inputText: inputText,
-                rawImageData: rawImageData,
-                explicitlyPinnedItemIDs: pinnedItemIDs
-            )
+            let outcome: MealSaveOutcome
+            if let existing = editingMeal {
+                outcome = try container.learningService.updateExistingMeal(
+                    originalMeal: existing,
+                    editedDraft: draft,
+                    explicitlyPinnedItemIDs: pinnedItemIDs
+                )
+            } else {
+                outcome = try container.learningService.saveConfirmedMeal(
+                    initialDraft: initialDraft,
+                    editedDraft: draft,
+                    inputText: inputText,
+                    rawImageData: rawImageData,
+                    explicitlyPinnedItemIDs: pinnedItemIDs
+                )
+            }
             container.notifyMealsChanged()
             onSaved(outcome)
             dismiss()

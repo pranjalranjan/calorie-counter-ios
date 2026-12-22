@@ -22,10 +22,13 @@ struct ReportsView: View {
     @State private var selectedTab: SectionTab = .overview
     @State private var snapshot: ReportsSnapshot?
 
-    // History search state
+    // History search & edit/relog state
     @State private var historyQuery: String = ""
     @State private var historyContextFilter: MealContext? = nil
     @State private var historyMeals: [MealLog] = []
+    @State private var selectedHistoryMeal: MealLog?
+    @State private var editingHistoryMeal: MealLog?
+    @State private var historyActionToast: String?
 
     var body: some View {
         NavigationStack {
@@ -62,6 +65,25 @@ struct ReportsView: View {
             }
             .onChange(of: historyContextFilter) { _, _ in
                 reloadHistory()
+            }
+            .sheet(item: $selectedHistoryMeal) { meal in
+                MealDetailSheet(meal: meal) { message in
+                    historyActionToast = message
+                    reloadHistory()
+                    reloadReports()
+                }
+            }
+            .sheet(item: $editingHistoryMeal) { meal in
+                MealReviewSheet(
+                    initialDraft: MealDraft.from(savedMeal: meal),
+                    inputText: meal.inputText,
+                    rawImageData: nil,
+                    editingMeal: meal
+                ) { outcome in
+                    historyActionToast = outcome.toastSummary
+                    reloadHistory()
+                    reloadReports()
+                }
             }
         }
     }
@@ -419,6 +441,32 @@ struct ReportsView: View {
             }
             .padding(.vertical, 6)
 
+            if let toast = historyActionToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.green)
+                    Text(toast)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        historyActionToast = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.green.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal)
+                .padding(.bottom, 6)
+            }
+
             if historyMeals.isEmpty {
                 ContentUnavailableView(
                     "No Matching Meals",
@@ -435,39 +483,62 @@ struct ReportsView: View {
                         let dayKcal = Int(dayMeals.reduce(0) { $0 + $1.totalMacros.kcal }.rounded())
                         Section("\(dateKey) • \(dayKcal) kcal") {
                             ForEach(dayMeals) { meal in
-                                HStack(spacing: 10) {
-                                    if let imagePath = meal.imagePath,
-                                       let data = container.photoStore?.loadThumbnailData(filename: imagePath),
-                                       let uiImage = UIImage(data: data) {
-                                        Image(uiImage: uiImage)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 44, height: 44)
-                                            .clipped()
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                                            .contentShape(RoundedRectangle(cornerRadius: 8))
-                                    } else {
-                                        Image(systemName: meal.mealContext.systemImage)
-                                            .foregroundStyle(Color.accentColor)
-                                            .frame(width: 44, height: 44)
-                                            .background(Color.accentColor.opacity(0.12))
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Button {
+                                    selectedHistoryMeal = meal
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        if let imagePath = meal.imagePath,
+                                           let data = container.photoStore?.loadThumbnailData(filename: imagePath),
+                                           let uiImage = UIImage(data: data) {
+                                            Image(uiImage: uiImage)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 44, height: 44)
+                                                .clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                .contentShape(RoundedRectangle(cornerRadius: 8))
+                                        } else {
+                                            Image(systemName: meal.mealContext.systemImage)
+                                                .foregroundStyle(Color.accentColor)
+                                                .frame(width: 44, height: 44)
+                                                .background(Color.accentColor.opacity(0.12))
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(meal.items.isEmpty ? (meal.inputText ?? "Logged Meal") : meal.items.map(\.name).joined(separator: ", "))
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(Color.primary)
+                                                .lineLimit(1)
+                                            let place = meal.venueName.map { " • \($0)" } ?? ""
+                                            Text("\(meal.mealContext.displayName)\(place) • \(meal.loggedAt.formatted(date: .omitted, time: .shortened))")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+
+                                        Spacer()
+
+                                        Text("\(Int(meal.totalMacros.kcal.rounded())) kcal")
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(Color.primary)
                                     }
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(meal.items.isEmpty ? (meal.inputText ?? "Logged Meal") : meal.items.map(\.name).joined(separator: ", "))
-                                            .font(.subheadline.weight(.semibold))
-                                            .lineLimit(1)
-                                        let place = meal.venueName.map { " • \($0)" } ?? ""
-                                        Text("\(meal.mealContext.displayName)\(place) • \(meal.loggedAt.formatted(date: .omitted, time: .shortened))")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                    Button {
+                                        relogHistoryMealNow(meal)
+                                    } label: {
+                                        Label("Log Again", systemImage: "plus.circle.fill")
                                     }
+                                    .tint(.green)
 
-                                    Spacer()
-
-                                    Text("\(Int(meal.totalMacros.kcal.rounded())) kcal")
-                                        .font(.subheadline.bold())
+                                    Button {
+                                        editingHistoryMeal = meal
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .tint(.blue)
                                 }
                             }
                             .onDelete { offsets in
@@ -476,6 +547,7 @@ struct ReportsView: View {
                         }
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
     }
@@ -505,6 +577,20 @@ struct ReportsView: View {
         container.notifyMealsChanged()
         reloadHistory()
         reloadReports()
+    }
+
+    private func relogHistoryMealNow(_ meal: MealLog) {
+        do {
+            let relogged = try container.learningService.relogSavedMeal(meal)
+            container.notifyMealsChanged()
+            reloadHistory()
+            reloadReports()
+            let title = relogged.items.isEmpty ? (relogged.inputText ?? "Meal") : relogged.items.map(\.name).joined(separator: ", ")
+            let kcal = Int(relogged.totalMacros.kcal.rounded())
+            historyActionToast = "Logged today: \(title) (+\(kcal) kcal) • 0 API calls"
+        } catch {
+            historyActionToast = "Could not log meal again: \(error.localizedDescription)"
+        }
     }
 
     private func filterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
