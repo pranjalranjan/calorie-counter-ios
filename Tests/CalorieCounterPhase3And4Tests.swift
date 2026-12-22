@@ -440,4 +440,187 @@ final class CalorieCounterPhase3And4Tests: XCTestCase {
         try db.deleteDietaryClassification(normalizedName: "Laal Maas")
         XCTAssertNil(try db.lookupDietaryClassification(name: "Laal Maas"))
     }
+
+    // MARK: - 5. Edit Saved Meal & 1-Tap Log Again (0 API Calls)
+
+    func testEditSavedMealUpdatesQuantityAndRecalculatesDayWithZeroAPICalls() throws {
+        let (db, path) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let learner = MealLearningService(database: db)
+
+        let morningDate = Date(timeIntervalSince1970: 1_766_304_000)
+        let oreoPer100g = NutrientProfile(
+            macros: MacroNutrients(kcal: 480, proteinG: 5, carbsG: 70, fatG: 20, fiberG: 2.7, sugarG: 38, saturatedFatG: 5.2)
+        )
+        let initialItem = MealDraftItem(
+            id: "oreo_item_1",
+            name: "Oreo Original Biscuit",
+            quantity: 1,
+            unit: "biscuit",
+            gramsEquivalent: 11,
+            availableServings: [ServingSize(label: "1 biscuit (11 g)", unit: "biscuit", grams: 11)],
+            per100g: oreoPer100g,
+            isCookedDish: false,
+            sourceType: .openFoodFacts
+        )
+        let morningDraft = MealDraft(
+            summary: "1 Oreo biscuit",
+            mealContext: .packaged,
+            locationCountry: "CH",
+            capturedAt: morningDate,
+            items: [initialItem]
+        )
+
+        let savedOutcome = try learner.saveConfirmedMeal(
+            initialDraft: morningDraft,
+            editedDraft: morningDraft,
+            inputText: "1 Oreo biscuit",
+            rawImageData: nil
+        )
+        let savedMeal = savedOutcome.savedMeal
+        XCTAssertFalse(savedOutcome.isUpdate)
+        XCTAssertEqual(savedMeal.totalMacros.kcal, 52.8, accuracy: 0.05)
+
+        // Reconstruct editable draft from saved meal -> 0 API calls and exact per-biscuit unit conversion
+        var editableDraft = MealDraft.from(savedMeal: savedMeal)
+        XCTAssertEqual(editableDraft.apiUsage.totalAPICalls, 0)
+        XCTAssertEqual(editableDraft.items.count, 1)
+        XCTAssertEqual(editableDraft.items[0].availableServings.first?.unit, "biscuit")
+        XCTAssertEqual(editableDraft.items[0].gramsEquivalent, 11, accuracy: 0.01)
+
+        // User ate a second Oreo later -> bump quantity 1 -> 2 biscuits
+        editableDraft.items[0].updateQuantity(2)
+        XCTAssertEqual(editableDraft.items[0].gramsEquivalent, 22, accuracy: 0.01)
+        XCTAssertEqual(editableDraft.items[0].computedNutrition.macros.kcal, 105.6, accuracy: 0.05)
+        XCTAssertEqual(editableDraft.items[0].computedNutrition.macros.sugarG, 8.36, accuracy: 0.05)
+
+        let updateOutcome = try learner.updateExistingMeal(
+            originalMeal: savedMeal,
+            editedDraft: editableDraft
+        )
+        XCTAssertTrue(updateOutcome.isUpdate)
+        XCTAssertTrue(updateOutcome.toastSummary.contains("Updated to 106 kcal"))
+
+        // Verify SQLite updated the meal in place (still 1 row for the day, same ID & timestamp, recalculated totals)
+        let dayMeals = try db.fetchMeals(forDateKey: savedMeal.dateKey)
+        XCTAssertEqual(dayMeals.count, 1)
+        let persisted = try XCTUnwrap(dayMeals.first)
+        XCTAssertEqual(persisted.id, savedMeal.id)
+        XCTAssertEqual(persisted.loggedAt.timeIntervalSince1970, savedMeal.loggedAt.timeIntervalSince1970, accuracy: 0.01)
+        XCTAssertEqual(persisted.items.first?.quantity ?? 0, 2, accuracy: 0.01)
+        XCTAssertEqual(persisted.items.first?.gramsEquivalent ?? 0, 22, accuracy: 0.01)
+        XCTAssertEqual(persisted.totalMacros.kcal, 105.6, accuracy: 0.05)
+        XCTAssertEqual(persisted.totalMacros.sugarG, 8.36, accuracy: 0.05)
+    }
+
+    func testRelogSavedMealDuplicatesAtNewTimestampWithIndependentThumbnail() throws {
+        let (db, path) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("relog_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let photoStore = try MealPhotoStore(baseDirectory: tempDir)
+        let learner = MealLearningService(database: db, photoStore: photoStore)
+
+        let morningDate = Date(timeIntervalSince1970: 1_766_304_000)
+        let eveningDate = morningDate.addingTimeInterval(8 * 3600)
+        let oreoPer100g = NutrientProfile(
+            macros: MacroNutrients(kcal: 480, proteinG: 5, carbsG: 70, fatG: 20, fiberG: 2.7, sugarG: 38)
+        )
+        let draft = MealDraft(
+            summary: "Oreo Biscuit",
+            mealContext: .packaged,
+            capturedAt: morningDate,
+            items: [
+                MealDraftItem(
+                    name: "Oreo Original Biscuit",
+                    quantity: 1,
+                    unit: "biscuit",
+                    gramsEquivalent: 11,
+                    availableServings: [ServingSize(label: "1 biscuit (11 g)", unit: "biscuit", grams: 11)],
+                    per100g: oreoPer100g,
+                    isCookedDish: false,
+                    sourceType: .openFoodFacts
+                )
+            ]
+        )
+
+        let photoData = try XCTUnwrap(makeSampleJPEG())
+        let morningMeal = try learner.saveConfirmedMeal(
+            initialDraft: draft,
+            editedDraft: draft,
+            inputText: "1 oreo biscuit",
+            rawImageData: photoData
+        ).savedMeal
+
+        let eveningMeal = try learner.relogSavedMeal(morningMeal, at: eveningDate)
+
+        // Distinct meal & item IDs, new timestamp, same day total doubled
+        XCTAssertNotEqual(eveningMeal.id, morningMeal.id)
+        XCTAssertNotEqual(eveningMeal.items.first?.id, morningMeal.items.first?.id)
+        XCTAssertEqual(eveningMeal.loggedAt.timeIntervalSince1970, eveningDate.timeIntervalSince1970, accuracy: 0.01)
+
+        let dayMeals = try db.fetchMeals(forDateKey: morningMeal.dateKey)
+        XCTAssertEqual(dayMeals.count, 2)
+        let combinedKcal = dayMeals.reduce(0) { $0 + $1.totalMacros.kcal }
+        XCTAssertEqual(combinedKcal, 105.6, accuracy: 0.1)
+
+        // Independent thumbnails: deleting morning meal thumbnail leaves evening thumbnail intact
+        let morningThumb = try XCTUnwrap(morningMeal.imagePath)
+        let eveningThumb = try XCTUnwrap(eveningMeal.imagePath)
+        XCTAssertNotEqual(morningThumb, eveningThumb)
+        photoStore.deleteThumbnail(filename: morningThumb)
+        XCTAssertNil(photoStore.loadThumbnailData(filename: morningThumb))
+        XCTAssertNotNil(photoStore.loadThumbnailData(filename: eveningThumb))
+    }
+
+    func testMealDraftFromSavedMealInfersOilRichnessWithoutCalorieDrift() throws {
+        let paneerPer100g = NutrientProfile(
+            macros: MacroNutrients(kcal: 150, proteinG: 8, carbsG: 6, fatG: 10, fiberG: 2)
+        )
+        let richItem = MealDraftItem(
+            id: "rich_1",
+            name: "Palak Paneer",
+            quantity: 1,
+            unit: "katori",
+            gramsEquivalent: 150,
+            availableServings: [ServingSize(label: "1 katori (150 g)", unit: "katori", grams: 150)],
+            per100g: paneerPer100g,
+            oilRichness: .rich,
+            isCookedDish: true,
+            sourceType: .indb
+        )
+        let lightItem = MealDraftItem(
+            id: "light_1",
+            name: "Dal Tadka",
+            quantity: 1,
+            unit: "katori",
+            gramsEquivalent: 150,
+            availableServings: [ServingSize(label: "1 katori (150 g)", unit: "katori", grams: 150)],
+            per100g: paneerPer100g,
+            oilRichness: .light,
+            isCookedDish: true,
+            sourceType: .indb
+        )
+
+        let savedMeal = MealLog(
+            id: "meal_oil_test",
+            mealContext: .homeCooked,
+            items: [
+                richItem.toMealItem(mealID: "meal_oil_test", itemID: "rich_1"),
+                lightItem.toMealItem(mealID: "meal_oil_test", itemID: "light_1")
+            ]
+        )
+
+        var reconstructed = MealDraft.from(savedMeal: savedMeal)
+        XCTAssertEqual(reconstructed.items[0].oilRichness, .rich)
+        XCTAssertEqual(reconstructed.items[1].oilRichness, .light)
+        XCTAssertEqual(reconstructed.totalMacros.kcal, savedMeal.totalMacros.kcal, accuracy: 0.05)
+
+        // Doubling rich item preserves the .rich oil adjustment cleanly
+        let originalRichKcal = reconstructed.items[0].computedNutrition.macros.kcal
+        reconstructed.items[0].updateQuantity(2)
+        XCTAssertEqual(reconstructed.items[0].gramsEquivalent, 300, accuracy: 0.01)
+        XCTAssertEqual(reconstructed.items[0].computedNutrition.macros.kcal, originalRichKcal * 2, accuracy: 0.05)
+    }
 }

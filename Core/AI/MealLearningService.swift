@@ -4,15 +4,23 @@ public struct MealSaveOutcome: Equatable, Sendable {
     public let savedMeal: MealLog
     public let learnedCorrections: [String]
     public let promotedStaples: [String]
+    public let isUpdate: Bool
 
-    public init(savedMeal: MealLog, learnedCorrections: [String], promotedStaples: [String]) {
+    public init(
+        savedMeal: MealLog,
+        learnedCorrections: [String],
+        promotedStaples: [String],
+        isUpdate: Bool = false
+    ) {
         self.savedMeal = savedMeal
         self.learnedCorrections = learnedCorrections
         self.promotedStaples = promotedStaples
+        self.isUpdate = isUpdate
     }
 
     public var toastSummary: String {
-        var parts: [String] = ["Logged \(Int(savedMeal.totalMacros.kcal.rounded())) kcal"]
+        let verb = isUpdate ? "Updated to" : "Logged"
+        var parts: [String] = ["\(verb) \(Int(savedMeal.totalMacros.kcal.rounded())) kcal"]
         if !learnedCorrections.isEmpty {
             parts.append("Learned \(learnedCorrections.count) preference\(learnedCorrections.count == 1 ? "" : "s")")
         }
@@ -139,6 +147,128 @@ public final class MealLearningService: Sendable {
             learnedCorrections: learnedCorrections,
             promotedStaples: promotedStaples
         )
+    }
+
+    /// Updates an already-saved meal in place (0 API calls), preserving its `id`, original `loggedAt`/`dateKey`,
+    /// thumbnail, and embedding while updating quantities, items, context, oil richness, and recalculated totals.
+    public func updateExistingMeal(
+        originalMeal: MealLog,
+        editedDraft: MealDraft,
+        explicitlyPinnedItemIDs: Set<String> = []
+    ) throws -> MealSaveOutcome {
+        let updatedItems = editedDraft.items.map { draftItem in
+            draftItem.toMealItem(mealID: originalMeal.id, itemID: draftItem.id)
+        }
+        let trimmedSummary = editedDraft.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updatedMeal = MealLog(
+            id: originalMeal.id,
+            loggedAt: originalMeal.loggedAt,
+            dateKey: originalMeal.dateKey,
+            inputText: trimmedSummary.isEmpty ? originalMeal.inputText : trimmedSummary,
+            imagePath: originalMeal.imagePath,
+            mealContext: editedDraft.mealContext,
+            venueName: editedDraft.venueName,
+            locationCountry: editedDraft.locationCountry,
+            aiInitialProposalJSON: originalMeal.aiInitialProposalJSON,
+            items: updatedItems,
+            multimodalEmbedding: originalMeal.multimodalEmbedding
+        )
+        try database.saveMeal(updatedMeal)
+
+        // Learn corrections if the user swapped a food label while editing the saved meal
+        var learnedCorrections: [String] = []
+        let originalByID = Dictionary(uniqueKeysWithValues: originalMeal.items.map { ($0.id, $0) })
+        for editedItem in editedDraft.items {
+            if let prior = originalByID[editedItem.id],
+               !Self.isSameFoodLabel(prior.name, editedItem.name) {
+                try database.recordCorrection(
+                    aiGuessed: prior.name,
+                    userCorrected: editedItem.name,
+                    context: editedDraft.mealContext
+                )
+                learnedCorrections.append("\(prior.name) → \(editedItem.name)")
+            }
+        }
+
+        // Handle any newly pinned staples without double-counting unchanged meals
+        var promotedStaples: [String] = []
+        for item in editedDraft.items where explicitlyPinnedItemIDs.contains(item.id) {
+            let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { continue }
+            _ = try promoteItemToStaple(item, context: editedDraft.mealContext, imagePath: originalMeal.imagePath)
+            promotedStaples.append(trimmedName)
+        }
+
+        return MealSaveOutcome(
+            savedMeal: updatedMeal,
+            learnedCorrections: learnedCorrections,
+            promotedStaples: promotedStaples,
+            isUpdate: true
+        )
+    }
+
+    /// Instantly duplicates a previously saved meal at a new timestamp (default `Date()`, 0 API calls)
+    /// so repeating a snack/meal later in the day or on another day takes 1 tap.
+    public func relogSavedMeal(
+        _ meal: MealLog,
+        at timestamp: Date = Date()
+    ) throws -> MealLog {
+        let newMealID = UUID().uuidString
+
+        // Copy thumbnail under the new meal ID so deleting either meal never removes the other's image
+        let copiedImagePath: String?
+        if let originalPath = meal.imagePath,
+           let photoStore,
+           let thumbData = photoStore.loadThumbnailData(filename: originalPath) {
+            copiedImagePath = try? photoStore.saveThumbnail(from: thumbData, mealID: newMealID)
+        } else {
+            copiedImagePath = nil
+        }
+
+        let clonedItems = meal.items.map { item -> MealItem in
+            var copy = MealItem(
+                id: UUID().uuidString,
+                mealID: newMealID,
+                name: item.name,
+                quantity: item.quantity,
+                unit: item.unit,
+                gramsEquivalent: item.gramsEquivalent,
+                per100g: item.per100g,
+                hasMicronutrientData: item.hasMicronutrientData,
+                sourceType: item.sourceType,
+                sourceRef: item.sourceRef,
+                confidence: item.confidence,
+                assumptionNote: item.assumptionNote,
+                alternatives: item.alternatives
+            )
+            copy.computedNutrition = item.computedNutrition
+            return copy
+        }
+
+        let relogged = MealLog(
+            id: newMealID,
+            loggedAt: timestamp,
+            dateKey: DateKeyFormatter.dateKey(from: timestamp),
+            inputText: meal.inputText,
+            imagePath: copiedImagePath,
+            mealContext: meal.mealContext,
+            venueName: meal.venueName,
+            locationCountry: meal.locationCountry,
+            aiInitialProposalJSON: meal.aiInitialProposalJSON,
+            items: clonedItems,
+            multimodalEmbedding: meal.multimodalEmbedding
+        )
+        try database.saveMeal(relogged)
+
+        // Increment usage count for any existing personal staples included in this repeated meal
+        for item in clonedItems {
+            if var existing = try database.findPersonalStaple(canonicalName: item.name) {
+                existing.usageCount += 1
+                try database.upsertPersonalStaple(existing)
+            }
+        }
+
+        return relogged
     }
 
     public func promoteItemToStaple(

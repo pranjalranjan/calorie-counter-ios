@@ -18,6 +18,8 @@ struct TodayView: View {
     @State private var selectedMacroForBreakdown: MacroKind?
     @State private var showMicronutrients = false
     @State private var selectedMeal: MealLog?
+    @State private var editingMeal: MealLog?
+    @State private var actionToast: String?
 
     private var todayDateKey: String {
         DateKeyFormatter.dateKey(from: Date())
@@ -44,6 +46,28 @@ struct TodayView: View {
             List {
                 if !container.hasGeminiKey {
                     missingKeyBanner
+                }
+
+                if let toast = actionToast {
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color.green)
+                            Text(toast)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                            Spacer()
+                            Button {
+                                actionToast = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 2)
+                    }
                 }
 
                 energyOffsetCardSection
@@ -94,7 +118,21 @@ struct TodayView: View {
                 }
             }
             .sheet(item: $selectedMeal) { meal in
-                MealDetailSheet(meal: meal)
+                MealDetailSheet(meal: meal) { message in
+                    actionToast = message
+                    reloadToday()
+                }
+            }
+            .sheet(item: $editingMeal) { meal in
+                MealReviewSheet(
+                    initialDraft: MealDraft.from(savedMeal: meal),
+                    inputText: meal.inputText,
+                    rawImageData: nil,
+                    editingMeal: meal
+                ) { outcome in
+                    actionToast = outcome.toastSummary
+                    reloadToday()
+                }
             }
         }
     }
@@ -582,7 +620,7 @@ struct TodayView: View {
     }
 
     private var todayMealsSection: some View {
-        Section("Today's Meals (\(todayMeals.count))") {
+        Section {
             if todayMeals.isEmpty {
                 Text("No meals logged today yet. Open the Log tab to snap a photo or describe a meal.")
                     .font(.footnote)
@@ -634,8 +672,29 @@ struct TodayView: View {
                         .padding(.vertical, 2)
                     }
                     .buttonStyle(.plain)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        Button {
+                            relogMealNow(meal)
+                        } label: {
+                            Label("Log Again", systemImage: "plus.circle.fill")
+                        }
+                        .tint(.green)
+
+                        Button {
+                            editingMeal = meal
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                        .tint(.blue)
+                    }
                 }
                 .onDelete(perform: deleteMeals)
+            }
+        } header: {
+            Text("Today's Meals (\(todayMeals.count))")
+        } footer: {
+            if !todayMeals.isEmpty {
+                Text("Tap any meal to edit or log again, or swipe right for 1-tap Log Again & Edit (0 API calls).")
             }
         }
     }
@@ -966,6 +1025,18 @@ struct TodayView: View {
         reloadToday()
     }
 
+    private func relogMealNow(_ meal: MealLog) {
+        do {
+            let relogged = try container.learningService.relogSavedMeal(meal)
+            container.notifyMealsChanged()
+            reloadToday()
+            let kcal = Int(relogged.totalMacros.kcal.rounded())
+            actionToast = "Logged again: \(mealTitle(for: relogged)) (+\(kcal) kcal) • 0 API calls"
+        } catch {
+            actionToast = "Could not log meal again: \(error.localizedDescription)"
+        }
+    }
+
     private func mealTitle(for meal: MealLog) -> String {
         if !meal.items.isEmpty {
             return meal.items.map(\.name).joined(separator: ", ")
@@ -1111,13 +1182,75 @@ private struct QuickWeightEntrySheet: View {
     }
 }
 
-private struct MealDetailSheet: View {
+struct MealDetailSheet: View {
     let meal: MealLog
+    var onMealMutated: ((String) -> Void)? = nil
+
+    @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
+
+    @State private var showEditSheet = false
+    @State private var pendingEditToast: String?
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    HStack(spacing: 10) {
+                        Button {
+                            showEditSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "pencil")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Edit Meal")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.blue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color.blue.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11)
+                                    .stroke(Color.blue.opacity(0.28), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 11))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            relogNow()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Log Again Now")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.green)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color.green.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11)
+                                    .stroke(Color.green.opacity(0.28), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 11))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 2)
+
+                    if let actionError {
+                        Text(actionError)
+                            .font(.caption)
+                            .foregroundStyle(Color.red)
+                    }
+                } footer: {
+                    Text("Edit updates this entry in place (e.g., 1 → 2 biscuits) and recalculates the day. Log Again adds a fresh entry right now — both use 0 API calls.")
+                }
+
                 Section("Meal Summary") {
                     LabeledContent("Calories", value: "\(Int(meal.totalMacros.kcal.rounded())) kcal")
                     LabeledContent("Context", value: meal.mealContext.displayName)
@@ -1140,7 +1273,7 @@ private struct MealDetailSheet: View {
                                 Text("\(Int(item.computedNutrition.macros.kcal.rounded())) kcal")
                                     .font(.subheadline.bold())
                             }
-                            Text("\(Int(item.gramsEquivalent.rounded())) g (\(item.unit)) • \(item.sourceType.badgeLabel)")
+                            Text("\(formattedPortion(for: item)) • \(item.sourceType.badgeLabel)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("P \(Int(item.computedNutrition.macros.proteinG.rounded()))g • C \(Int(item.computedNutrition.macros.carbsG.rounded()))g • F \(Int(item.computedNutrition.macros.fatG.rounded()))g • Fiber \(Int(item.computedNutrition.macros.fiberG.rounded()))g")
@@ -1163,6 +1296,53 @@ private struct MealDetailSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .sheet(
+                isPresented: $showEditSheet,
+                onDismiss: {
+                    if let toast = pendingEditToast {
+                        pendingEditToast = nil
+                        onMealMutated?(toast)
+                        dismiss()
+                    }
+                }
+            ) {
+                MealReviewSheet(
+                    initialDraft: MealDraft.from(savedMeal: meal),
+                    inputText: meal.inputText,
+                    rawImageData: nil,
+                    editingMeal: meal
+                ) { outcome in
+                    pendingEditToast = outcome.toastSummary
+                }
+            }
         }
+    }
+
+    private func relogNow() {
+        actionError = nil
+        do {
+            let relogged = try container.learningService.relogSavedMeal(meal)
+            container.notifyMealsChanged()
+            let title = relogged.items.isEmpty ? (relogged.inputText ?? "Meal") : relogged.items.map(\.name).joined(separator: ", ")
+            let kcal = Int(relogged.totalMacros.kcal.rounded())
+            onMealMutated?("Logged again: \(title) (+\(kcal) kcal) • 0 API calls")
+            dismiss()
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func formattedPortion(for item: MealItem) -> String {
+        let unitLower = item.unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let gramsInt = Int(item.gramsEquivalent.rounded())
+        if unitLower == "g" || unitLower == "gram" || unitLower == "grams" || unitLower == "ml" {
+            let label = unitLower == "ml" ? "ml" : "g"
+            return "\(gramsInt) \(label)"
+        }
+        let qtyText = abs(item.quantity.rounded() - item.quantity) < 0.05
+            ? "\(Int(item.quantity.rounded()))"
+            : String(format: "%.1f", item.quantity)
+        let measureUnit = (unitLower == "bottle" || unitLower == "can" || unitLower == "glass") ? "ml" : "g"
+        return "\(qtyText) \(item.unit) (\(gramsInt) \(measureUnit))"
     }
 }

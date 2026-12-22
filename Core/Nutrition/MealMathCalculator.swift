@@ -310,6 +310,97 @@ public struct MealDraft: Equatable, Sendable {
         )
     }
 
+    /// Reconstructs an editable `MealDraft` from a previously saved `MealLog` (0 API calls),
+    /// preserving exact per-unit gram conversions (so incrementing e.g. `1 biscuit (11g)` -> `2 biscuits`
+    /// produces exact `22g`) and inferring saved oil-richness adjustments without calorie drift.
+    public static func from(
+        savedMeal: MealLog,
+        forNewTimestamp: Date? = nil
+    ) -> MealDraft {
+        let isRelog = (forNewTimestamp != nil)
+        let draftItems: [MealDraftItem] = savedMeal.items.map { item in
+            let isPackaged = (savedMeal.mealContext == .packaged) || (item.sourceType == .openFoodFacts)
+            let unitLower = item.unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let measureUnit = (unitLower == "ml" || unitLower == "bottle" || unitLower == "can" || unitLower == "glass") ? "ml" : "g"
+            let gramsPerUnit: Double = (item.quantity > 0 && item.gramsEquivalent > 0)
+                ? (item.gramsEquivalent / item.quantity)
+                : max(1, item.gramsEquivalent)
+
+            var servings: [ServingSize] = []
+            if unitLower != "g" && unitLower != "gram" && unitLower != "grams" && unitLower != "ml" {
+                servings.append(
+                    ServingSize(
+                        label: "1 \(item.unit) (\(Int(gramsPerUnit.rounded())) \(measureUnit))",
+                        unit: item.unit,
+                        grams: gramsPerUnit
+                    )
+                )
+            }
+            servings.append(ServingSize(label: "100 \(measureUnit)", unit: measureUnit, grams: 100))
+
+            let inferredOil: OilRichnessLevel = {
+                guard !isPackaged, item.gramsEquivalent > 0 else { return .normal }
+                let baseFat = item.per100g.scaled(forGrams: item.gramsEquivalent).macros.fatG
+                let fatDiff = item.computedNutrition.macros.fatG - baseFat
+                let expectedRichExtra = (item.gramsEquivalent / 100.0) * AppConfig.NutritionMath.richOilExtraFatPer100g
+                let expectedLightDrop = baseFat * AppConfig.NutritionMath.lightOilFatReductionFraction
+                if expectedRichExtra > 0.2 && abs(fatDiff - expectedRichExtra) <= max(0.35, expectedRichExtra * 0.25) {
+                    return .rich
+                }
+                if expectedLightDrop > 0.2 && abs(fatDiff + expectedLightDrop) <= max(0.35, expectedLightDrop * 0.25) {
+                    return .light
+                }
+                return .normal
+            }()
+
+            var draftItem = MealDraftItem(
+                id: isRelog ? UUID().uuidString : item.id,
+                name: item.name,
+                matchedFoodID: item.sourceRef,
+                quantity: item.quantity,
+                unit: item.unit,
+                gramsEquivalent: item.gramsEquivalent,
+                availableServings: servings,
+                per100g: item.per100g,
+                oilRichness: inferredOil,
+                isCookedDish: !isPackaged,
+                hasMicronutrientData: item.hasMicronutrientData,
+                sourceType: item.sourceType,
+                sourceRef: item.sourceRef,
+                confidence: item.confidence,
+                assumptionNote: item.assumptionNote,
+                alternatives: item.alternatives
+            )
+            // Preserve exact saved computedNutrition until the user modifies quantity, grams, oil, or context
+            draftItem.computedNutrition = item.computedNutrition
+            return draftItem
+        }
+
+        let trimmedNote = savedMeal.inputText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title: String
+        if let trimmedNote, !trimmedNote.isEmpty {
+            title = trimmedNote
+        } else if !savedMeal.items.isEmpty {
+            title = savedMeal.items.map(\.name).joined(separator: ", ")
+        } else {
+            title = "Logged Meal"
+        }
+
+        return MealDraft(
+            summary: title,
+            mealContext: savedMeal.mealContext,
+            venueName: savedMeal.venueName,
+            locationCountry: savedMeal.locationCountry,
+            capturedAt: forNewTimestamp ?? savedMeal.loggedAt,
+            items: draftItems,
+            similarPastMeals: [],
+            embedding: savedMeal.multimodalEmbedding,
+            aiInitialProposalJSON: savedMeal.aiInitialProposalJSON ?? "",
+            toolTrace: [isRelog ? "relog_from_saved_meal(\(savedMeal.dateKey) — 0 API calls)" : "edit_saved_meal(\(savedMeal.dateKey) — 0 API calls)"],
+            apiUsage: .zero
+        )
+    }
+
     /// Updates `mealContext` and deterministically adjusts cooked items (switching restaurant-labeled items
     /// to verified home recipes when available, cleaning "(restaurant style)" suffixes, and adjusting
     /// `oilRichness` + recalculating calories/fat immediately).
