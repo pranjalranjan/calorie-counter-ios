@@ -67,12 +67,22 @@ public struct MicronutrientStatusRow: Identifiable, Equatable, Sendable {
         return (dailyAverage / target) * 100.0
     }
 
-    public var isAlert: Bool {
-        guard let dailyAverage, target > 0 else { return false }
-        if isUpperLimit {
-            return dailyAverage > target
-        }
+    public var upperLimit: Double? {
+        isUpperLimit ? target : AppConfig.MicronutrientRDA.upperLimit(forID: id)
+    }
+
+    public var isOverbudget: Bool {
+        guard let dailyAverage, let limit = upperLimit, limit > 0 else { return false }
+        return dailyAverage > limit
+    }
+
+    public var isUnderbudget: Bool {
+        guard let dailyAverage, !isUpperLimit, target > 0 else { return false }
         return (dailyAverage / target) < AppConfig.MicronutrientRDA.gapAlertRatio
+    }
+
+    public var isAlert: Bool {
+        isOverbudget || isUnderbudget
     }
 }
 

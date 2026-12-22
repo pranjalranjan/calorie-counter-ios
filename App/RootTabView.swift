@@ -8,23 +8,33 @@ struct RootTabView: View {
     enum Tab: Hashable {
         case today
         case log
+        case coach
         case reports
         case profile
     }
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            TodayView(onGoToProfile: { selectedTab = .profile })
-                .tabItem {
-                    Label("Today", systemImage: "sun.max.fill")
-                }
-                .tag(Tab.today)
+            TodayView(
+                onGoToProfile: { selectedTab = .profile },
+                onGoToCoach: { selectedTab = .coach }
+            )
+            .tabItem {
+                Label("Today", systemImage: "sun.max.fill")
+            }
+            .tag(Tab.today)
 
             MealCaptureView(onGoToProfile: { selectedTab = .profile })
                 .tabItem {
                     Label("Log", systemImage: "plus.circle.fill")
                 }
                 .tag(Tab.log)
+
+            NutritionCoachView(onGoToProfile: { selectedTab = .profile })
+                .tabItem {
+                    Label("Coach", systemImage: "sparkles")
+                }
+                .tag(Tab.coach)
 
             ReportsView()
                 .tabItem {

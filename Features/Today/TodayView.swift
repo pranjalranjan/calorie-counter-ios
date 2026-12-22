@@ -4,6 +4,7 @@ import UIKit
 struct TodayView: View {
     @EnvironmentObject private var container: AppContainer
     let onGoToProfile: () -> Void
+    var onGoToCoach: () -> Void = {}
 
     @State private var todayMeals: [MealLog] = []
     @State private var todayEnergy: DailyEnergyLog?
@@ -192,18 +193,32 @@ struct TodayView: View {
             }
             .padding(.vertical, 6)
 
-            // Resting + Active + Steps + Energy Source footer row
+            // Resting + Active + Steps color-coded energy breakdown row
             HStack(spacing: 10) {
-                Label("Resting \(Int(energy.restingKcal.rounded()))", systemImage: "bed.double.fill")
+                HStack(spacing: 5) {
+                    Image(systemName: "bed.double.fill")
+                        .foregroundStyle(Color.indigo)
+                    Text("Resting \(Int(energy.restingKcal.rounded()))")
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                }
                 Spacer()
-                Label("Active \(Int(energy.activeKcal.rounded()))", systemImage: "flame.fill")
+                HStack(spacing: 5) {
+                    Image(systemName: "flame.fill")
+                        .foregroundStyle(Color.orange)
+                    Text("Active \(Int(energy.activeKcal.rounded()))")
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                }
                 if energy.steps > 0 {
                     Spacer()
-                    Label("\(energy.steps.formatted())", systemImage: "figure.walk")
+                    HStack(spacing: 5) {
+                        Image(systemName: "figure.walk")
+                            .foregroundStyle(Color.green)
+                        Text("\(energy.steps.formatted())")
+                            .foregroundStyle(Color.primary.opacity(0.85))
+                    }
                 }
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
+            .font(.caption2.weight(.medium))
 
             HStack {
                 Text("Source: \(energy.source.displayName)")
@@ -236,33 +251,125 @@ struct TodayView: View {
     }
 
     private var macrosAndMicrosSection: some View {
+        let latestWeight = recentWeights.first?.weightKg ?? container.userProfile.currentWeightKg
+        let energy = todayEnergy ?? container.energyEngine.resolveDailyEnergy(
+            forDateKey: todayDateKey,
+            profile: container.userProfile,
+            weightKgOverride: latestWeight
+        )
+        let budget = max(1200, energy.totalBurnKcal - container.userProfile.targetDailyDeficitKcal)
         let proteinTarget = max(1, container.userProfile.dailyProteinTargetG)
+        let macroReport = NutritionHealthAdvisor.evaluateMacros(
+            macros: totalEatenMacros,
+            calorieBudgetKcal: budget,
+            profile: container.userProfile
+        )
+        let proteinItem = macroReport.item(for: .protein)
+        let proteinBarColor: Color = {
+            switch proteinItem?.status {
+            case .optimal: return .green
+            case .low: return .orange
+            default: return .blue
+            }
+        }()
+
         let todayMicroRows = ReportsAnalyticsEngine.computeMicronutrientStatuses(
             forMicrosList: todayMeals.isEmpty ? [] : [totalEatenMicros],
             sex: container.userProfile.sexForBMR
         )
+        let todayMicroAdvisories = NutritionHealthAdvisor.evaluateMicronutrients(
+            rows: todayMicroRows,
+            dietType: container.userProfile.dietType,
+            countryCode: container.userProfile.defaultCountry
+        )
+        let overMicroCount = todayMicroAdvisories.filter { $0.issue == .overbudget }.count
+        let lowMicroCount = todayMicroAdvisories.filter { $0.issue == .underbudget }.count
 
         return Section("Macros & Micronutrients") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Protein")
                         .font(.subheadline.weight(.semibold))
+                    if let badge = proteinItem?.status.shortBadge {
+                        Text(badge)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(proteinBarColor.opacity(0.16))
+                            .foregroundStyle(proteinBarColor)
+                            .clipShape(Capsule())
+                    }
                     Spacer()
                     Text("\(Int(totalEatenMacros.proteinG.rounded())) / \(Int(proteinTarget.rounded())) g")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(proteinBarColor)
                 }
                 ProgressView(value: min(1.0, totalEatenMacros.proteinG / proteinTarget))
-                    .tint(.blue)
+                    .tint(proteinBarColor)
             }
 
-            HStack(spacing: 12) {
-                macroMiniCard("Carbs", grams: totalEatenMacros.carbsG, color: .orange)
-                macroMiniCard("Fat", grams: totalEatenMacros.fatG, color: .pink)
-                macroMiniCard("Fiber", grams: totalEatenMacros.fiberG, color: .green)
-                macroMiniCard("Sugar", grams: totalEatenMacros.sugarG, color: .purple)
+            HStack(spacing: 8) {
+                macroMiniCard("Carbs", grams: totalEatenMacros.carbsG, color: .orange, assessment: macroReport.item(for: .carbs))
+                macroMiniCard("Fat", grams: totalEatenMacros.fatG, color: .pink, assessment: macroReport.item(for: .fat))
+                macroMiniCard("Fiber", grams: totalEatenMacros.fiberG, color: .green, assessment: macroReport.item(for: .fiber))
+                macroMiniCard("Sugar", grams: totalEatenMacros.sugarG, color: .purple, assessment: macroReport.item(for: .sugar))
             }
             .padding(.vertical, 2)
+
+            if !macroReport.warnings.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                        Text("Weight-Loss Watchlist")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.orange)
+                        Spacer()
+                    }
+
+                    ForEach(macroReport.warnings) { warning in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: warning.status == .high ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(warning.status == .high ? Color.red : Color.orange)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(warning.headline)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.primary)
+                                Text(warning.guidance)
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                            }
+                        }
+                    }
+
+                    Button {
+                        onGoToCoach()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                            Text("Ask Coach how to balance today")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.top, 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.orange.opacity(0.25), lineWidth: 0.8)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.vertical, 2)
+            }
 
             DisclosureGroup(isExpanded: $showMicronutrients) {
                 if todayMeals.isEmpty || totalEatenMicros.presentFieldCount == 0 {
@@ -271,30 +378,81 @@ struct TodayView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(todayMicroRows) { row in
-                        HStack {
-                            Text(row.name)
-                                .font(.caption)
-                            Spacer()
-                            if let val = row.dailyAverage {
-                                let pct = Int((row.percentOfTarget ?? 0).rounded())
-                                Text(String(format: "%.1f / %.0f %@ (%d%%)", val, row.target, row.unit, pct))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(row.isAlert ? Color.orange : Color.secondary)
-                            } else {
-                                Text("—")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
+                        let advisory = NutritionHealthAdvisor.advisory(
+                            for: row,
+                            dietType: container.userProfile.dietType,
+                            countryCode: container.userProfile.defaultCountry
+                        )
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(row.name)
+                                    .font(.caption.weight(row.isAlert ? .semibold : .regular))
+                                if row.isOverbudget {
+                                    Text("Over")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.red.opacity(0.18))
+                                        .foregroundStyle(Color.red)
+                                        .clipShape(Capsule())
+                                } else if row.isUnderbudget {
+                                    Text("Low")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.orange.opacity(0.18))
+                                        .foregroundStyle(Color.orange)
+                                        .clipShape(Capsule())
+                                }
+                                Spacer()
+                                if let val = row.dailyAverage {
+                                    let pct = Int((row.percentOfTarget ?? 0).rounded())
+                                    let valueColor: Color = row.isOverbudget
+                                        ? .red
+                                        : (row.isUnderbudget ? .orange : .secondary)
+                                    Text(String(format: "%.1f / %.0f %@ (%d%%)", val, row.target, row.unit, pct))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(valueColor)
+                                } else {
+                                    Text("—")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+
+                            if let advisory {
+                                Text(advisory.actionRecommendation)
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                                    .padding(.leading, 4)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("11-Micronutrient Scorecard")
-                        .font(.subheadline.weight(.medium))
-                    Text(todayMicronutrientCoverage.summaryLabel)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("11-Micronutrient Scorecard")
+                            .font(.subheadline.weight(.medium))
+                        Text(todayMicronutrientCoverage.summaryLabel)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if overMicroCount > 0 || lowMicroCount > 0 {
+                        let summaryParts = [
+                            overMicroCount > 0 ? "\(overMicroCount) over" : nil,
+                            lowMicroCount > 0 ? "\(lowMicroCount) low" : nil
+                        ].compactMap { $0 }.joined(separator: " • ")
+                        Text(summaryParts)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background((overMicroCount > 0 ? Color.red : Color.orange).opacity(0.15))
+                            .foregroundStyle(overMicroCount > 0 ? Color.red : Color.orange)
+                            .clipShape(Capsule())
+                    }
                 }
             }
         }
@@ -409,18 +567,56 @@ struct TodayView: View {
 
     // MARK: - Helpers
 
-    private func macroMiniCard(_ label: String, grams: Double, color: Color) -> some View {
-        VStack(spacing: 2) {
+    private func macroMiniCard(
+        _ label: String,
+        grams: Double,
+        color: Color,
+        assessment: MacroAssessmentItem? = nil
+    ) -> some View {
+        let status = assessment?.status ?? .neutral
+        let accent: Color = {
+            switch status {
+            case .high: return .red
+            case .low: return .orange
+            case .optimal: return .green
+            case .neutral: return color
+            }
+        }()
+
+        return VStack(spacing: 2) {
             Text("\(Int(grams.rounded()))g")
-                .font(.caption.bold())
-                .foregroundStyle(color)
+                .font(.caption.bold().monospacedDigit())
+                .foregroundStyle(status.isWarning ? accent : color)
+
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
+
+            if status == .high {
+                Text("▲ High")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.red)
+            } else if status == .low {
+                Text("▼ Low")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.orange)
+            } else if status == .optimal {
+                Text("✓ Good")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.green)
+            } else if let limit = assessment?.shortLimitLabel {
+                Text(limit)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Color.secondary.opacity(0.75))
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-        .background(color.opacity(0.10))
+        .padding(.vertical, 7)
+        .background((status.isWarning ? accent : color).opacity(status.isWarning ? 0.14 : 0.10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(status.isWarning ? accent.opacity(0.65) : Color.clear, lineWidth: 1.2)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
