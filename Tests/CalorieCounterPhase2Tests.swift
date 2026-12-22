@@ -30,21 +30,47 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         let generationConfig: GeminiGenerationConfig
     }
 
+    private struct RecordedWebLookupCall {
+        let query: String
+        let country: String
+        let thinkingLevel: GeminiThinkingLevel
+    }
+
     private final class MockGeminiAPI: GeminiAPIProviding, @unchecked Sendable {
         private let lock = NSLock()
         private var queuedResponses: [GeminiGenerateResponse]
         private let embeddingResult: [Float]
+        private let webLookupHandler: (@Sendable (String, String, GeminiThinkingLevel) -> GroundedNutritionResult?)?
         private var calls: [RecordedGenerateCall] = []
+        private var webCalls: [RecordedWebLookupCall] = []
+        private var embedCount: Int = 0
 
-        init(responses: [GeminiGenerateResponse], embedding: [Float] = []) {
+        init(
+            responses: [GeminiGenerateResponse],
+            embedding: [Float] = [],
+            webLookupHandler: (@Sendable (String, String, GeminiThinkingLevel) -> GroundedNutritionResult?)? = nil
+        ) {
             self.queuedResponses = responses
             self.embeddingResult = embedding
+            self.webLookupHandler = webLookupHandler
         }
 
         var recordedCalls: [RecordedGenerateCall] {
             lock.lock()
             defer { lock.unlock() }
             return calls
+        }
+
+        var recordedWebLookups: [RecordedWebLookupCall] {
+            lock.lock()
+            defer { lock.unlock() }
+            return webCalls
+        }
+
+        var embedCallCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return embedCount
         }
 
         func generateContent(
@@ -80,7 +106,10 @@ final class CalorieCounterPhase2Tests: XCTestCase {
             model: GeminiModel,
             thinkingLevel: GeminiThinkingLevel
         ) async throws -> GroundedNutritionResult? {
-            nil
+            lock.lock()
+            webCalls.append(RecordedWebLookupCall(query: query, country: country, thinkingLevel: thinkingLevel))
+            lock.unlock()
+            return webLookupHandler?(query, country, thinkingLevel)
         }
 
         func classifyDietaryFlag(
@@ -98,7 +127,10 @@ final class CalorieCounterPhase2Tests: XCTestCase {
             imageJPEGData: Data?,
             outputDimensionality: Int
         ) async throws -> [Float] {
-            embeddingResult
+            lock.lock()
+            embedCount += 1
+            lock.unlock()
+            return embeddingResult
         }
     }
 
@@ -564,11 +596,14 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertEqual(draft.toolTrace.count, 1)
         XCTAssertTrue(draft.toolTrace[0].contains("search_local_nutrition_db"))
 
-        // Verify Gemini 3/4 multi-turn contract: model, HIGH thinking, preserved thoughtSignature, and functionResponse
+        // Verify Gemini 3/4 multi-turn contract: model, smart per-round thinking (Medium -> Low), preserved thoughtSignature, and 0 text-only embeddings
         let calls = mockGemini.recordedCalls
         XCTAssertEqual(calls.count, 2)
         XCTAssertEqual(calls[0].model, .helium)
-        XCTAssertEqual(calls[0].generationConfig.thinkingConfig?.thinkingLevel, .high)
+        XCTAssertEqual(calls[0].generationConfig.thinkingConfig?.thinkingLevel, .medium)
+        XCTAssertEqual(calls[1].generationConfig.thinkingConfig?.thinkingLevel, .low)
+        XCTAssertEqual(mockGemini.embedCallCount, 0)
+        XCTAssertEqual(draft.apiUsage.totalAPICalls, 2)
 
         let turn2Contents = calls[1].contents
         XCTAssertEqual(turn2Contents.count, 3) // [user prompt, model functionCall, user functionResponse]
@@ -1524,5 +1559,175 @@ final class CalorieCounterPhase2Tests: XCTestCase {
 
         XCTAssertTrue(MealMathCalculator.isReliableHomeRecipeMatch(dishName: "Palak paneer", candidate: homePalak))
         XCTAssertFalse(MealMathCalculator.isReliableHomeRecipeMatch(dishName: "Palak paneer", candidate: koftaPalak))
+    }
+
+    // MARK: - 6. API Cost Optimization, Web Budget Cap & Usage Tracking
+
+    func testWebLookupShortCircuitsLocalDBEnforcesMealCapAndTracksAPIUsage() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        // Turn 1: Model attempts 4 lookup_web_nutrition calls in one batch:
+        //   1. "palak paneer" -> should short-circuit to bundled INDB (0 API calls!)
+        //   2. "Migros V-Love lentil burger" -> web call #1 (capped to .low thinking)
+        //   3. "Coop Karma falafel wrap" -> web call #2 (reaches maxWebLookupsPerMeal = 2)
+        //   4. "Alnatura pumpkin oat bar" -> blocked by per-meal budget cap (0 API calls!)
+        let turn1 = GeminiGenerateResponse(
+            candidates: [
+                GeminiCandidate(
+                    content: GeminiContent(
+                        role: "model",
+                        parts: [
+                            GeminiPart(functionCall: GeminiFunctionCall(
+                                name: GeminiMealAnalyzer.ToolName.lookupWebNutrition.rawValue,
+                                args: ["query": .string("palak paneer"), "country": .string("CH")]
+                            )),
+                            GeminiPart(functionCall: GeminiFunctionCall(
+                                name: GeminiMealAnalyzer.ToolName.lookupWebNutrition.rawValue,
+                                args: ["query": .string("Migros V-Love lentil burger"), "country": .string("CH")]
+                            )),
+                            GeminiPart(functionCall: GeminiFunctionCall(
+                                name: GeminiMealAnalyzer.ToolName.lookupWebNutrition.rawValue,
+                                args: ["query": .string("Coop Karma falafel wrap"), "country": .string("CH")]
+                            )),
+                            GeminiPart(functionCall: GeminiFunctionCall(
+                                name: GeminiMealAnalyzer.ToolName.lookupWebNutrition.rawValue,
+                                args: ["query": .string("Alnatura pumpkin oat bar"), "country": .string("CH")]
+                            ))
+                        ]
+                    )
+                )
+            ],
+            usageMetadata: GeminiUsageMetadata(
+                promptTokenCount: 1200,
+                candidatesTokenCount: 150,
+                thoughtsTokenCount: 400,
+                totalTokenCount: 1750
+            )
+        )
+
+        let finalJSON = """
+        {
+          "mealSummary": "Palak Paneer & V-Love Burger",
+          "detectedContext": "home_cooked",
+          "components": [
+            {
+              "name": "Spinach paneer (Palak paneer)",
+              "matchedFoodId": "indb:ASC215",
+              "quantity": 1,
+              "unit": "bowl",
+              "gramsEstimate": 200,
+              "oilRichness": "normal",
+              "confidence": "high",
+              "assumptionNote": "Matched from bundled INDB.",
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let turn2 = GeminiGenerateResponse(
+            candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(finalJSON)]))],
+            usageMetadata: GeminiUsageMetadata(
+                promptTokenCount: 1600,
+                candidatesTokenCount: 120,
+                thoughtsTokenCount: 80,
+                totalTokenCount: 1800
+            )
+        )
+
+        let mockGemini = MockGeminiAPI(
+            responses: [turn1, turn2],
+            webLookupHandler: { query, country, _ in
+                let item = ReferenceFoodItem(
+                    id: "web:\(query.lowercased().replacingOccurrences(of: " ", with: "_"))",
+                    source: .webGrounded,
+                    name: query,
+                    category: .webGrounded,
+                    country: country,
+                    dietFlag: .vegan,
+                    per100g: NutrientProfile(macros: MacroNutrients(kcal: 210, proteinG: 12, carbsG: 18, fatG: 9))
+                )
+                return GroundedNutritionResult(
+                    item: item,
+                    usage: GeminiUsageMetadata(promptTokenCount: 300, candidatesTokenCount: 90, thoughtsTokenCount: 50, totalTokenCount: 440),
+                    wasCacheHit: false
+                )
+            }
+        )
+
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        // Even if the user saved `.high` thinking in Profile, follow-up rounds & web lookups must cap to `.low`
+        let highProfile = UserProfile(thinkingLevel: .high)
+        let draft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "palak paneer and burger",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .homeCooked, countryCode: "CH"),
+                profile: highProfile,
+                isContextUserSelected: true
+            )
+        )
+
+        // 1. Only 2 actual web lookup calls happened (palak paneer served from local DB, 4th call capped)
+        XCTAssertEqual(mockGemini.recordedWebLookups.count, AppConfig.Agent.maxWebLookupsPerMeal)
+        XCTAssertEqual(mockGemini.recordedWebLookups.map(\.query), ["Migros V-Love lentil burger", "Coop Karma falafel wrap"])
+        XCTAssertTrue(mockGemini.recordedWebLookups.allSatisfy { $0.thinkingLevel == .low })
+
+        // 2. Round 0 honored .high, Round 1 stepped down to .low; 0 embeddings for text-only log
+        XCTAssertEqual(mockGemini.recordedCalls.count, 2)
+        XCTAssertEqual(mockGemini.recordedCalls[0].generationConfig.thinkingConfig?.thinkingLevel, .high)
+        XCTAssertEqual(mockGemini.recordedCalls[1].generationConfig.thinkingConfig?.thinkingLevel, .low)
+        XCTAssertEqual(mockGemini.embedCallCount, 0)
+
+        // 3. Tool trace clearly records local DB short-circuit and budget cap
+        XCTAssertTrue(draft.toolTrace.contains(where: { $0.contains("local_db_hit(0 API calls)") }))
+        XCTAssertTrue(draft.toolTrace.contains(where: { $0.contains("skipped(web budget cap)") }))
+
+        // 4. API usage accounting aggregates generate calls, web calls, input tokens, and billed output+thought tokens
+        XCTAssertEqual(draft.apiUsage.generateCallCount, 2)
+        XCTAssertEqual(draft.apiUsage.webSearchCallCount, 2)
+        XCTAssertEqual(draft.apiUsage.embeddingCallCount, 0)
+        XCTAssertEqual(draft.apiUsage.totalAPICalls, 4)
+        XCTAssertEqual(draft.apiUsage.promptTokens, 1200 + 1600 + 300 + 300)
+        XCTAssertEqual(draft.apiUsage.outputTokens, (150 + 400) + (120 + 80) + (90 + 50) + (90 + 50))
+        XCTAssertEqual(draft.apiUsage.thoughtTokens, 400 + 80 + 50 + 50)
+        XCTAssertTrue(draft.apiUsage.compactBadgeLabel.contains("4 API calls"))
+    }
+
+    func testGeminiUsageMetadataDecodingAndWebCacheKeyNormalization() throws {
+        let json = """
+        {
+          "candidates": [
+            {
+              "finishReason": "STOP",
+              "content": { "role": "model", "parts": [{ "text": "OK" }] }
+            }
+          ],
+          "usageMetadata": {
+            "promptTokenCount": 980,
+            "candidatesTokenCount": 42,
+            "thoughtsTokenCount": 310,
+            "totalTokenCount": 1332
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(GeminiGenerateResponse.self, from: Data(json.utf8))
+        let usage = try XCTUnwrap(decoded.usageMetadata)
+        XCTAssertEqual(usage.promptTokenCount, 980)
+        XCTAssertEqual(usage.candidatesTokenCount, 42)
+        XCTAssertEqual(usage.thoughtsTokenCount, 310)
+        XCTAssertEqual(usage.billedOutputTokens, 352)
+
+        // Normalized web cache keys collapse punctuation & filler nutrition query words
+        let keyA = GeminiClient.normalizedWebCacheKey(query: "ChariTea Red 330ml nutrition facts", country: "ch")
+        let keyB = GeminiClient.normalizedWebCacheKey(query: "charitea-red 330ml calories per 100ml!", country: "CH")
+        XCTAssertEqual(keyA, "web:CH:charitea red 330ml")
+        XCTAssertEqual(keyA, keyB)
     }
 }

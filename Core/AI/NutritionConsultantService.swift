@@ -237,7 +237,11 @@ public final class NutritionConsultantService: Sendable {
         contents.append(GeminiContent(role: "user", parts: [.text(currentTurnPrompt)]))
 
         let model = profile.geminiModel
-        let thinking = model.normalizedThinkingLevel(profile.thinkingLevel)
+        let cappedThinking = AppConfig.Thinking.capped(
+            profile.thinkingLevel,
+            max: AppConfig.Thinking.nutritionCoach
+        )
+        let thinking = model.normalizedThinkingLevel(cappedThinking)
 
         let response = try await gemini.generateContent(
             model: model,

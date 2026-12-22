@@ -158,15 +158,25 @@ public final class GeminiMealAnalyzer: Sendable {
             return localDraft
         }
 
-        // 1. Retrieve personal memory (correction rules, top staples, and multimodal visual/text similar meals)
+        // 1. Retrieve personal memory (correction rules, top staples, and multimodal visual memory for photos)
         let correctionRules = (try? database.fetchCorrectionRules(limit: AppConfig.Agent.maxCorrectionRulesInPrompt)) ?? []
         let topStaples = (try? database.searchPersonalStaples(query: nil, limit: AppConfig.Agent.maxStaplesInPrompt)) ?? []
 
-        let embedding: [Float]? = try? await gemini.embedMultimodal(
-            text: trimmedText,
-            imageJPEGData: preparedJPEG,
-            outputDimensionality: AppConfig.Defaults.embeddingDimensions
-        )
+        var apiUsage = MealAPIUsageSummary.zero
+
+        // Only call gemini-embedding-2 when a photo is attached (visual few-shot memory); text-only logs
+        // already leverage zero-API local memory fast-path, Personal Staples, and Correction Rules.
+        let embedding: [Float]?
+        if preparedJPEG != nil {
+            apiUsage.recordEmbeddingCall()
+            embedding = try? await gemini.embedMultimodal(
+                text: trimmedText,
+                imageJPEGData: preparedJPEG,
+                outputDimensionality: AppConfig.Defaults.embeddingDimensions
+            )
+        } else {
+            embedding = nil
+        }
 
         try Task.checkCancellation()
 
@@ -182,7 +192,7 @@ public final class GeminiMealAnalyzer: Sendable {
             similarMeals = []
         }
 
-        // 2. Construct system instruction & initial multimodal turn (including top reference meal thumbnails)
+        // 2. Construct system instruction & initial multimodal turn (including top reference meal thumbnail)
         let systemInstruction = Prompts.mealAnalysisSystemInstruction(
             profile: request.profile,
             correctionRules: correctionRules,
@@ -191,7 +201,7 @@ public final class GeminiMealAnalyzer: Sendable {
 
         var userParts: [GeminiPart] = []
 
-        // Inject top visually similar confirmed past meal thumbnails as visual few-shot anchors
+        // Inject top visually similar confirmed past meal thumbnail as a visual few-shot anchor
         let visualAnchors = similarMeals
             .filter { $0.similarity >= AppConfig.Agent.visualReferenceMinSimilarity }
             .prefix(AppConfig.Agent.maxVisualReferenceThumbnails)
@@ -220,7 +230,7 @@ public final class GeminiMealAnalyzer: Sendable {
             userParts.append(.jpeg(preparedJPEG))
         }
 
-        // 3. Multi-turn Gemini tool-calling loop with guaranteed clean JSON finalization recovery
+        // 3. Multi-turn Gemini tool-calling loop with smart per-round thinking budgets & web-search caps
         let model = request.profile.geminiModel
         let thinking = model.normalizedThinkingLevel(request.profile.thinkingLevel)
         var resolvedCatalog: [String: ReferenceFoodItem] = [:]
@@ -235,6 +245,7 @@ public final class GeminiMealAnalyzer: Sendable {
             systemInstruction: systemInstruction,
             resolvedCatalog: &resolvedCatalog,
             toolTrace: &toolTrace,
+            apiUsage: &apiUsage,
             tracePrefix: "",
             defaultCountry: request.locationContext.countryCode,
             dietType: request.profile.dietType,
@@ -296,7 +307,8 @@ public final class GeminiMealAnalyzer: Sendable {
             similarPastMeals: similarMeals,
             embedding: embedding,
             aiInitialProposalJSON: jsonPayload,
-            toolTrace: toolTrace
+            toolTrace: toolTrace,
+            apiUsage: apiUsage
         )
     }
 
@@ -378,19 +390,23 @@ public final class GeminiMealAnalyzer: Sendable {
         )
 
         let model = profile.geminiModel
-        let thinking = model.normalizedThinkingLevel(profile.thinkingLevel)
+        let refineThinking = model.normalizedThinkingLevel(
+            AppConfig.Thinking.capped(profile.thinkingLevel, max: AppConfig.Thinking.toolFollowUp)
+        )
         var toolTrace = currentDraft.toolTrace
+        var apiUsage = currentDraft.apiUsage
 
         let loopResult = try await runGroundedMealLoop(
             initialUserParts: [.text(userPrompt)],
             systemInstruction: systemInstruction,
             resolvedCatalog: &resolvedCatalog,
             toolTrace: &toolTrace,
+            apiUsage: &apiUsage,
             tracePrefix: "refine:",
             defaultCountry: currentDraft.locationCountry,
             dietType: profile.dietType,
             model: model,
-            thinking: thinking,
+            thinking: refineThinking,
             initialRoundHint: nil,
             onProgress: onProgress
         )
@@ -452,7 +468,8 @@ public final class GeminiMealAnalyzer: Sendable {
             similarPastMeals: currentDraft.similarPastMeals,
             embedding: currentDraft.embedding,
             aiInitialProposalJSON: currentDraft.aiInitialProposalJSON,
-            toolTrace: toolTrace
+            toolTrace: toolTrace,
+            apiUsage: apiUsage
         )
     }
 
@@ -472,6 +489,7 @@ public final class GeminiMealAnalyzer: Sendable {
         systemInstruction: String,
         resolvedCatalog: inout [String: ReferenceFoodItem],
         toolTrace: inout [String],
+        apiUsage: inout MealAPIUsageSummary,
         tracePrefix: String,
         defaultCountry: String,
         dietType: DietaryType,
@@ -484,6 +502,11 @@ public final class GeminiMealAnalyzer: Sendable {
         var conversation: [GeminiContent] = [GeminiContent(role: "user", parts: initialUserParts)]
         var lastFinishReason: String?
         var lastFinishMessage: String?
+        var webLookupCallsUsed = 0
+
+        let followUpThinking = model.normalizedThinkingLevel(
+            AppConfig.Thinking.capped(thinking, max: AppConfig.Thinking.toolFollowUp)
+        )
 
         for round in 0..<AppConfig.Agent.maxToolCallRounds {
             try Task.checkCancellation()
@@ -507,6 +530,7 @@ public final class GeminiMealAnalyzer: Sendable {
                 }
             }
 
+            let roundThinking = (round == 0) ? thinking : followUpThinking
             let response = try await gemini.generateContent(
                 model: model,
                 systemInstruction: systemInstruction,
@@ -514,9 +538,10 @@ public final class GeminiMealAnalyzer: Sendable {
                 tools: toolDefs,
                 generationConfig: GeminiGenerationConfig(
                     temperature: AppConfig.Agent.analysisTemperature,
-                    thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
+                    thinkingConfig: GeminiThinkingConfig(thinkingLevel: roundThinking)
                 )
             )
+            apiUsage.recordGenerateResponse(response.usageMetadata)
 
             try Task.checkCancellation()
             lastFinishReason = response.firstFinishReason ?? lastFinishReason
@@ -547,7 +572,9 @@ public final class GeminiMealAnalyzer: Sendable {
                         defaultCountry: defaultCountry,
                         dietType: dietType,
                         model: model,
-                        thinkingLevel: thinking
+                        thinkingLevel: thinking,
+                        webLookupCallsUsed: &webLookupCallsUsed,
+                        apiUsage: &apiUsage
                     )
                     for item in items {
                         resolvedCatalog[item.id] = item
@@ -580,9 +607,10 @@ public final class GeminiMealAnalyzer: Sendable {
             systemInstruction: systemInstruction,
             resolvedCatalog: resolvedCatalog,
             toolTrace: &toolTrace,
+            apiUsage: &apiUsage,
             tracePrefix: tracePrefix,
             model: model,
-            thinking: thinking,
+            thinking: followUpThinking,
             priorFinishReason: lastFinishReason,
             priorFinishMessage: lastFinishMessage,
             onProgress: onProgress
@@ -594,6 +622,7 @@ public final class GeminiMealAnalyzer: Sendable {
         systemInstruction: String,
         resolvedCatalog: [String: ReferenceFoodItem],
         toolTrace: inout [String],
+        apiUsage: inout MealAPIUsageSummary,
         tracePrefix: String,
         model: GeminiModel,
         thinking: GeminiThinkingLevel,
@@ -627,6 +656,7 @@ public final class GeminiMealAnalyzer: Sendable {
                 thinkingConfig: GeminiThinkingConfig(thinkingLevel: thinking)
             )
         )
+        apiUsage.recordGenerateResponse(finalResponse.usageMetadata)
 
         try Task.checkCancellation()
         if let rawText = finalResponse.firstText,
@@ -685,7 +715,9 @@ public final class GeminiMealAnalyzer: Sendable {
         defaultCountry: String,
         dietType: DietaryType,
         model: GeminiModel,
-        thinkingLevel: GeminiThinkingLevel
+        thinkingLevel: GeminiThinkingLevel,
+        webLookupCallsUsed: inout Int,
+        apiUsage: inout MealAPIUsageSummary
     ) async -> ([String: JSONValue], [ReferenceFoodItem], String) {
         let query = call.args?["query"]?.stringValue ?? ""
         let country = (call.args?["country"]?.stringValue ?? call.args?["country_priority"]?.stringValue ?? defaultCountry).uppercased()
@@ -695,6 +727,9 @@ public final class GeminiMealAnalyzer: Sendable {
         }
 
         var found: [ReferenceFoodItem] = []
+        var customNotice: String?
+        var traceSuffix: String?
+
         switch tool {
         case .searchPersonalStaples:
             let staples = (try? database.searchPersonalStaples(query: query, limit: 6)) ?? []
@@ -743,14 +778,50 @@ public final class GeminiMealAnalyzer: Sendable {
             )) ?? []
 
         case .lookupWebNutrition:
+            // 1. Free on-device short-circuit: if Gemini skipped search_local_nutrition_db for a standard dish
+            //    already verified in bundled INDB (and isn't asking for a restaurant/menu), serve it locally ($0).
+            if !Self.textExplicitlyMentionsRestaurant(query),
+               let localHits = try? database.searchReferenceFoods(
+                   query: query,
+                   countryPriority: country,
+                   dietType: dietType,
+                   limit: 6
+               ),
+               let reliableLocal = localHits.first(where: {
+                   MealMathCalculator.isReliableHomeRecipeMatch(dishName: query, candidate: $0)
+               }) {
+                found = [reliableLocal]
+                traceSuffix = "local_db_hit(0 API calls)"
+                break
+            }
+
+            // 2. Enforce per-meal paid Google Search grounding cap so one plate never triggers runaway calls.
+            guard webLookupCallsUsed < AppConfig.Agent.maxWebLookupsPerMeal else {
+                customNotice = "Web search budget (\(AppConfig.Agent.maxWebLookupsPerMeal) max per meal) reached. Reuse existing local/OFF/USDA results or provide a realistic vegetarian fallbackPer100g."
+                traceSuffix = "skipped(web budget cap)"
+                break
+            }
+
+            let webThinking = model.normalizedThinkingLevel(
+                AppConfig.Thinking.capped(thinkingLevel, max: AppConfig.Thinking.groundedNutritionLookup)
+            )
             if let grounded = try? await gemini.groundedWebNutritionLookup(
                 query: query,
                 country: country,
                 dietType: dietType,
                 model: model,
-                thinkingLevel: thinkingLevel
+                thinkingLevel: webThinking
             ) {
                 found = [grounded.item]
+                if grounded.wasCacheHit {
+                    traceSuffix = "cache_hit(0 API calls)"
+                } else {
+                    webLookupCallsUsed += 1
+                    apiUsage.recordGenerateResponse(grounded.usage, isWebSearch: true)
+                }
+            } else {
+                // Count failed/empty uncached network attempts against budget too to avoid retry loops
+                webLookupCallsUsed += 1
             }
         }
 
@@ -777,8 +848,13 @@ public final class GeminiMealAnalyzer: Sendable {
             ])
         }
 
-        let trace = "\(tool.rawValue)(\"\(query)\") -> \(found.count) hit(s)"
-        return (["results": .array(encodedItems)], found, trace)
+        var responsePayload: [String: JSONValue] = ["results": .array(encodedItems)]
+        if let customNotice {
+            responsePayload["notice"] = .string(customNotice)
+        }
+        let detail = traceSuffix ?? "\(found.count) hit(s)"
+        let trace = "\(tool.rawValue)(\"\(query)\") -> \(detail)"
+        return (responsePayload, found, trace)
     }
 
     // MARK: - Deterministic Post-Analysis Guardrail & Math Builder
