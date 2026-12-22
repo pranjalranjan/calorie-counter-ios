@@ -441,4 +441,121 @@ public enum NutritionHealthAdvisor {
         }
         return String(format: "%.1f", value)
     }
+
+    // MARK: - Macro Source Attribution (Meal & Item Breakdown)
+
+    public static func macroValue(of kind: MacroKind, in macros: MacroNutrients) -> Double {
+        switch kind {
+        case .protein: return macros.proteinG
+        case .carbs: return macros.carbsG
+        case .fat: return macros.fatG
+        case .fiber: return macros.fiberG
+        case .sugar: return macros.sugarG
+        case .saturatedFat: return macros.saturatedFatG
+        }
+    }
+
+    /// Picks the most informative default macro tab to expand first (highest-priority warning, else Protein).
+    public static func defaultSelectedMacroKind(from report: MacroAssessmentReport) -> MacroKind {
+        let priority: [MacroKind] = [.sugar, .fat, .fiber, .carbs, .protein]
+        for kind in priority {
+            if report.item(for: kind)?.status.isWarning == true {
+                return kind
+            }
+        }
+        return .protein
+    }
+
+    /// Computes ranked meal contributors (and per-item breakdown inside each meal) for any selected macro.
+    public static func macroContributors(
+        for kind: MacroKind,
+        meals: [MealLog]
+    ) -> [MacroMealContributor] {
+        let total = meals.reduce(0.0) { $0 + macroValue(of: kind, in: $1.totalMacros) }
+        guard total > 0.05 else { return [] }
+
+        var rows: [MacroMealContributor] = []
+        for meal in meals {
+            let mealGrams = macroValue(of: kind, in: meal.totalMacros)
+            guard mealGrams >= 0.1 else { continue }
+
+            let itemBreakdown: [MacroItemContributor] = meal.items.compactMap { item in
+                let g = macroValue(of: kind, in: item.computedNutrition.macros)
+                guard g >= 0.1 else { return nil }
+                return MacroItemContributor(id: item.id, itemName: item.name, grams: g)
+            }.sorted { $0.grams > $1.grams }
+
+            let title: String
+            if !meal.items.isEmpty {
+                title = meal.items.map(\.name).joined(separator: ", ")
+            } else if let text = meal.inputText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                title = text
+            } else {
+                title = "Logged Meal"
+            }
+
+            rows.append(
+                MacroMealContributor(
+                    id: meal.id,
+                    meal: meal,
+                    mealTitle: title,
+                    loggedAt: meal.loggedAt,
+                    mealContext: meal.mealContext,
+                    grams: mealGrams,
+                    sharePercent: min(100.0, max(0.0, (mealGrams / total) * 100.0)),
+                    itemBreakdown: itemBreakdown
+                )
+            )
+        }
+
+        return rows.sorted { lhs, rhs in
+            if abs(lhs.grams - rhs.grams) > 0.05 {
+                return lhs.grams > rhs.grams
+            }
+            return lhs.loggedAt > rhs.loggedAt
+        }
+    }
+}
+
+public struct MacroItemContributor: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let itemName: String
+    public let grams: Double
+
+    public init(id: String, itemName: String, grams: Double) {
+        self.id = id
+        self.itemName = itemName
+        self.grams = grams
+    }
+}
+
+public struct MacroMealContributor: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let meal: MealLog
+    public let mealTitle: String
+    public let loggedAt: Date
+    public let mealContext: MealContext
+    public let grams: Double
+    public let sharePercent: Double
+    public let itemBreakdown: [MacroItemContributor]
+
+    public init(
+        id: String,
+        meal: MealLog,
+        mealTitle: String,
+        loggedAt: Date,
+        mealContext: MealContext,
+        grams: Double,
+        sharePercent: Double,
+        itemBreakdown: [MacroItemContributor]
+    ) {
+        self.id = id
+        self.meal = meal
+        self.mealTitle = mealTitle
+        self.loggedAt = loggedAt
+        self.mealContext = mealContext
+        self.grams = grams
+        self.sharePercent = sharePercent
+        self.itemBreakdown = itemBreakdown
+    }
 }
