@@ -14,6 +14,8 @@ struct TodayView: View {
     @State private var isSyncingSteps = false
     @State private var showWeightSheet = false
     @State private var showFastingSheet = false
+    @State private var showMacroBreakdown = false
+    @State private var selectedMacroForBreakdown: MacroKind?
     @State private var showMicronutrients = false
     @State private var selectedMeal: MealLog?
 
@@ -285,36 +287,100 @@ struct TodayView: View {
         let overMicroCount = todayMicroAdvisories.filter { $0.issue == .overbudget }.count
         let lowMicroCount = todayMicroAdvisories.filter { $0.issue == .underbudget }.count
 
+        let activeBreakdownMacro = selectedMacroForBreakdown
+            ?? NutritionHealthAdvisor.defaultSelectedMacroKind(from: macroReport)
+        let activeContributors = NutritionHealthAdvisor.macroContributors(
+            for: activeBreakdownMacro,
+            meals: todayMeals
+        )
+
         return Section("Macros & Micronutrients") {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Protein")
-                        .font(.subheadline.weight(.semibold))
-                    if let badge = proteinItem?.status.shortBadge {
-                        Text(badge)
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(proteinBarColor.opacity(0.16))
+            Button {
+                toggleMacroBreakdown(for: .protein, defaultMacro: activeBreakdownMacro)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Protein")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                        if let badge = proteinItem?.status.shortBadge {
+                            Text(badge)
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(proteinBarColor.opacity(0.16))
+                                .foregroundStyle(proteinBarColor)
+                                .clipShape(Capsule())
+                        }
+                        Spacer()
+                        Text("\(Int(totalEatenMacros.proteinG.rounded())) / \(Int(proteinTarget.rounded())) g")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(proteinBarColor)
-                            .clipShape(Capsule())
                     }
-                    Spacer()
-                    Text("\(Int(totalEatenMacros.proteinG.rounded())) / \(Int(proteinTarget.rounded())) g")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(proteinBarColor)
+                    ProgressView(value: min(1.0, totalEatenMacros.proteinG / proteinTarget))
+                        .tint(proteinBarColor)
                 }
-                ProgressView(value: min(1.0, totalEatenMacros.proteinG / proteinTarget))
-                    .tint(proteinBarColor)
             }
+            .buttonStyle(.plain)
 
             HStack(spacing: 8) {
-                macroMiniCard("Carbs", grams: totalEatenMacros.carbsG, color: .orange, assessment: macroReport.item(for: .carbs))
-                macroMiniCard("Fat", grams: totalEatenMacros.fatG, color: .pink, assessment: macroReport.item(for: .fat))
-                macroMiniCard("Fiber", grams: totalEatenMacros.fiberG, color: .green, assessment: macroReport.item(for: .fiber))
-                macroMiniCard("Sugar", grams: totalEatenMacros.sugarG, color: .purple, assessment: macroReport.item(for: .sugar))
+                macroCardButton(
+                    "Carbs",
+                    kind: .carbs,
+                    grams: totalEatenMacros.carbsG,
+                    color: .orange,
+                    assessment: macroReport.item(for: .carbs),
+                    activeMacro: activeBreakdownMacro
+                )
+                macroCardButton(
+                    "Fat",
+                    kind: .fat,
+                    grams: totalEatenMacros.fatG,
+                    color: .pink,
+                    assessment: macroReport.item(for: .fat),
+                    activeMacro: activeBreakdownMacro
+                )
+                macroCardButton(
+                    "Fiber",
+                    kind: .fiber,
+                    grams: totalEatenMacros.fiberG,
+                    color: .green,
+                    assessment: macroReport.item(for: .fiber),
+                    activeMacro: activeBreakdownMacro
+                )
+                macroCardButton(
+                    "Sugar",
+                    kind: .sugar,
+                    grams: totalEatenMacros.sugarG,
+                    color: .purple,
+                    assessment: macroReport.item(for: .sugar),
+                    activeMacro: activeBreakdownMacro
+                )
             }
             .padding(.vertical, 2)
+
+            DisclosureGroup(isExpanded: $showMacroBreakdown) {
+                macroSourcesDropdownContent(
+                    activeMacro: activeBreakdownMacro,
+                    contributors: activeContributors,
+                    macroReport: macroReport
+                )
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Where Your Macros Came From")
+                        .font(.subheadline.weight(.medium))
+                    if let top = activeContributors.first {
+                        Text("Top \(activeBreakdownMacro.displayName) source: \(top.mealTitle) (\(formatMacroGrams(top.grams)) • \(Int(top.sharePercent.rounded()))%)")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("Tap any macro above or expand to see meal-by-meal sources")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+            }
 
             if !macroReport.warnings.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -567,11 +633,169 @@ struct TodayView: View {
 
     // MARK: - Helpers
 
+    private func toggleMacroBreakdown(for kind: MacroKind, defaultMacro: MacroKind) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            if showMacroBreakdown && (selectedMacroForBreakdown ?? defaultMacro) == kind {
+                showMacroBreakdown = false
+            } else {
+                selectedMacroForBreakdown = kind
+                showMacroBreakdown = true
+            }
+        }
+    }
+
+    private func macroCardButton(
+        _ label: String,
+        kind: MacroKind,
+        grams: Double,
+        color: Color,
+        assessment: MacroAssessmentItem?,
+        activeMacro: MacroKind
+    ) -> some View {
+        let isSelected = showMacroBreakdown && activeMacro == kind
+        return Button {
+            toggleMacroBreakdown(for: kind, defaultMacro: activeMacro)
+        } label: {
+            macroMiniCard(label, grams: grams, color: color, assessment: assessment, isSelected: isSelected)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func macroSourcesDropdownContent(
+        activeMacro: MacroKind,
+        contributors: [MacroMealContributor],
+        macroReport: MacroAssessmentReport
+    ) -> some View {
+        let orderedKinds: [MacroKind] = [.sugar, .fat, .fiber, .carbs, .protein, .saturatedFat]
+        let activeTotal = NutritionHealthAdvisor.macroValue(of: activeMacro, in: totalEatenMacros)
+        let activeColor = macroColor(for: activeMacro, assessment: macroReport.item(for: activeMacro))
+
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(orderedKinds) { kind in
+                        let isSelected = (kind == activeMacro)
+                        let grams = NutritionHealthAdvisor.macroValue(of: kind, in: totalEatenMacros)
+                        let pillColor = macroColor(for: kind, assessment: macroReport.item(for: kind))
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                selectedMacroForBreakdown = kind
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(kind.displayName)
+                                Text(formatMacroGrams(grams))
+                                    .monospacedDigit()
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(isSelected ? pillColor : Color(.tertiarySystemFill))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if todayMeals.isEmpty {
+                Text("Log a meal to see which foods contributed each macro.")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+            } else if contributors.isEmpty {
+                Text("No meals today contributed \(activeMacro.displayName.lowercased()) yet.")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+            } else {
+                HStack {
+                    Text("\(activeMacro.displayName) sources (\(formatMacroGrams(activeTotal)) total)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.secondary)
+                    Spacer()
+                    Text("\(contributors.count) meal\(contributors.count == 1 ? "" : "s")")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                }
+
+                ForEach(contributors) { entry in
+                    Button {
+                        selectedMeal = entry.meal
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(entry.mealTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(formatMacroGrams(entry.grams))
+                                    .font(.caption.bold().monospacedDigit())
+                                    .foregroundStyle(activeColor)
+                                Text("(\(Int(entry.sharePercent.rounded()))%)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(Color.secondary)
+                            }
+
+                            ProgressView(value: min(1.0, max(0.0, entry.sharePercent / 100.0)))
+                                .tint(activeColor)
+
+                            HStack(spacing: 4) {
+                                Text("\(entry.loggedAt.formatted(date: .omitted, time: .shortened)) • \(entry.mealContext.displayName)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                                Spacer()
+                            }
+
+                            if entry.itemBreakdown.count > 1 {
+                                let parts = entry.itemBreakdown.prefix(4).map {
+                                    "\($0.itemName) \(formatMacroGrams($0.grams))"
+                                }.joined(separator: " • ")
+                                Text(parts)
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func macroColor(for kind: MacroKind, assessment: MacroAssessmentItem?) -> Color {
+        if let status = assessment?.status {
+            if status == .high { return .red }
+            if status == .low { return .orange }
+        }
+        switch kind {
+        case .protein: return .blue
+        case .carbs: return .orange
+        case .fat: return .pink
+        case .fiber: return .green
+        case .sugar: return .purple
+        case .saturatedFat: return .red
+        }
+    }
+
+    private func formatMacroGrams(_ grams: Double) -> String {
+        if grams < 10 && abs(grams.rounded() - grams) >= 0.05 {
+            return String(format: "%.1fg", grams)
+        }
+        return "\(Int(grams.rounded()))g"
+    }
+
     private func macroMiniCard(
         _ label: String,
         grams: Double,
         color: Color,
-        assessment: MacroAssessmentItem? = nil
+        assessment: MacroAssessmentItem? = nil,
+        isSelected: Bool = false
     ) -> some View {
         let status = assessment?.status ?? .neutral
         let accent: Color = {
@@ -582,6 +806,10 @@ struct TodayView: View {
             case .neutral: return color
             }
         }()
+        let borderColor: Color = isSelected
+            ? Color.accentColor
+            : (status.isWarning ? accent.opacity(0.65) : Color.clear)
+        let borderWidth: CGFloat = isSelected ? 1.8 : 1.2
 
         return VStack(spacing: 2) {
             Text("\(Int(grams.rounded()))g")
@@ -612,10 +840,10 @@ struct TodayView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 7)
-        .background((status.isWarning ? accent : color).opacity(status.isWarning ? 0.14 : 0.10))
+        .background((status.isWarning ? accent : color).opacity(status.isWarning || isSelected ? 0.16 : 0.10))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(status.isWarning ? accent.opacity(0.65) : Color.clear, lineWidth: 1.2)
+                .stroke(borderColor, lineWidth: borderWidth)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
