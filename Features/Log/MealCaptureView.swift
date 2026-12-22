@@ -567,6 +567,7 @@ struct MealCaptureView: View {
         let capturedPhoto = rawImageData
         let capturedLocation = locationContext
         let capturedProfile = container.userProfile
+        let capturedManualContextOverride = hasManualContextOverride
 
         analysisTask = Task {
             defer {
@@ -584,7 +585,8 @@ struct MealCaptureView: View {
                         inputText: capturedText,
                         rawImageData: capturedPhoto,
                         locationContext: capturedLocation,
-                        profile: capturedProfile
+                        profile: capturedProfile,
+                        isContextUserSelected: capturedManualContextOverride
                     ),
                     onProgress: { update in
                         Task { @MainActor in

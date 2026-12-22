@@ -21,6 +21,7 @@ struct MealReviewSheet: View {
     @State private var saveError: String?
     @State private var showMicronutrients = false
     @State private var showToolTrace = false
+    @State private var contextChangeBanner: String?
 
     private struct SwapTarget: Identifiable {
         let id: String
@@ -98,10 +99,40 @@ struct MealReviewSheet: View {
             TextField("Meal title", text: $draft.summary)
                 .font(.headline)
 
-            Picker("Context", selection: $draft.mealContext) {
+            Picker(
+                "Context",
+                selection: Binding(
+                    get: { draft.mealContext },
+                    set: { newContext in
+                        handleContextChange(to: newContext)
+                    }
+                )
+            ) {
                 ForEach(MealContext.allCases) { context in
                     Label(context.displayName, systemImage: context.systemImage).tag(context)
                 }
+            }
+
+            if let contextChangeBanner {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.top, 1)
+                    Text(contextChangeBanner)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        self.contextChangeBanner = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 4)
             }
 
             if let venue = draft.venueName, !venue.isEmpty {
@@ -565,6 +596,23 @@ struct MealReviewSheet: View {
 
     // MARK: - Actions & Helpers
 
+    private func handleContextChange(to newContext: MealContext) {
+        let country = draft.locationCountry
+        let dietType = container.userProfile.dietType
+        let result = draft.applyMealContextChange(to: newContext) { dishQuery in
+            let matches = (try? container.nutritionLookup.searchLocal(
+                query: dishQuery,
+                country: country,
+                dietType: dietType,
+                limit: 8
+            )) ?? []
+            return matches.first(where: {
+                MealMathCalculator.isReliableHomeRecipeMatch(dishName: dishQuery, candidate: $0)
+            })
+        }
+        contextChangeBanner = result.summaryMessage
+    }
+
     private func applyAlternativeChip(index: Int, alternative: FoodAlternative) {
         guard draft.items.indices.contains(index) else { return }
         var updated = draft.items[index]
@@ -630,6 +678,12 @@ struct MealReviewSheet: View {
             || (food.category == .packagedBeverage)
             || (food.category == .packagedFood)
         let qty = (defaultServing.unit == "g" || defaultServing.unit == "ml") ? defaultServing.grams : 1.0
+        let initialOil: OilRichnessLevel = (
+            draft.mealContext == .restaurant
+                && !isPackaged
+                && !MealMathCalculator.isRestaurantStyleLabel(food.name)
+                && food.per100g.macros.fatG >= AppConfig.NutritionMath.contextAdjustableMinFatPer100g
+        ) ? .rich : .normal
 
         let newItem = MealDraftItem(
             name: food.name,
@@ -639,7 +693,7 @@ struct MealReviewSheet: View {
             gramsEquivalent: defaultServing.grams,
             availableServings: food.servings,
             per100g: food.per100g,
-            oilRichness: .normal,
+            oilRichness: initialOil,
             isCookedDish: !isPackaged,
             hasMicronutrientData: food.hasMicronutrients,
             sourceType: food.source,

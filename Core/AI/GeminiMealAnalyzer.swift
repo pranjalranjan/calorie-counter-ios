@@ -56,17 +56,20 @@ public struct MealAnalysisRequest: Sendable {
     public var rawImageData: Data?
     public var locationContext: ResolvedMealLocation
     public var profile: UserProfile
+    public var isContextUserSelected: Bool
 
     public init(
         inputText: String?,
         rawImageData: Data?,
         locationContext: ResolvedMealLocation,
-        profile: UserProfile
+        profile: UserProfile,
+        isContextUserSelected: Bool = false
     ) {
         self.inputText = inputText
         self.rawImageData = rawImageData
         self.locationContext = locationContext
         self.profile = profile
+        self.isContextUserSelected = isContextUserSelected
     }
 }
 
@@ -207,7 +210,8 @@ public final class GeminiMealAnalyzer: Sendable {
             mealContext: request.locationContext.mealContext,
             countryCode: request.locationContext.countryCode,
             venueName: request.locationContext.venueName,
-            similarPastMeals: similarMeals
+            similarPastMeals: similarMeals,
+            isContextUserSelected: request.isContextUserSelected
         )
         userParts.append(.text(userPrompt))
 
@@ -253,9 +257,18 @@ public final class GeminiMealAnalyzer: Sendable {
         let jsonPayload = loopResult.jsonPayload
 
         // 4. Deterministic guardrail verification & exact macro/micronutrient computation
-        let effectiveContext = dto.detectedContext
-            .flatMap { MealContext(rawValue: $0.lowercased()) }
-            ?? request.locationContext.mealContext
+        let aiContext = dto.detectedContext.flatMap { MealContext(rawValue: $0.lowercased()) }
+        let effectiveContext: MealContext = {
+            if request.isContextUserSelected {
+                return request.locationContext.mealContext
+            }
+            if (request.locationContext.mealContext == .homeCooked || request.locationContext.mealContext == .officeCafeteria),
+               aiContext == .restaurant,
+               !Self.textExplicitlyMentionsRestaurant(trimmedText) {
+                return request.locationContext.mealContext
+            }
+            return aiContext ?? request.locationContext.mealContext
+        }()
 
         var draftItems: [MealDraftItem] = []
         for comp in dto.components {
@@ -263,7 +276,8 @@ public final class GeminiMealAnalyzer: Sendable {
                 from: comp,
                 resolvedCatalog: resolvedCatalog,
                 profile: request.profile,
-                mealContext: effectiveContext
+                mealContext: effectiveContext,
+                inputText: trimmedText
             ) {
                 draftItems.append(verified)
             }
@@ -272,7 +286,10 @@ public final class GeminiMealAnalyzer: Sendable {
         return MealDraft(
             summary: dto.mealSummary?.isEmpty == false ? dto.mealSummary! : (trimmedText ?? "Analyzed Meal"),
             mealContext: effectiveContext,
-            venueName: request.locationContext.venueName,
+            venueName: (effectiveContext == .restaurant || effectiveContext == .officeCafeteria)
+                && effectiveContext == request.locationContext.mealContext
+                ? request.locationContext.venueName
+                : nil,
             locationCountry: request.locationContext.countryCode,
             capturedAt: request.locationContext.capturedAt,
             items: draftItems,
@@ -389,9 +406,15 @@ public final class GeminiMealAnalyzer: Sendable {
 
         let dto = loopResult.dto
 
-        let effectiveContext = dto.detectedContext
-            .flatMap { MealContext(rawValue: $0.lowercased()) }
-            ?? currentDraft.mealContext
+        let aiContext = dto.detectedContext.flatMap { MealContext(rawValue: $0.lowercased()) }
+        let effectiveContext: MealContext = {
+            if (currentDraft.mealContext == .homeCooked || currentDraft.mealContext == .officeCafeteria),
+               aiContext == .restaurant,
+               !Self.textExplicitlyMentionsRestaurant(trimmed) {
+                return currentDraft.mealContext
+            }
+            return aiContext ?? currentDraft.mealContext
+        }()
 
         var updatedItems: [MealDraftItem] = []
         var usedExistingIDs: Set<String> = []
@@ -401,7 +424,8 @@ public final class GeminiMealAnalyzer: Sendable {
                 from: comp,
                 resolvedCatalog: resolvedCatalog,
                 profile: profile,
-                mealContext: effectiveContext
+                mealContext: effectiveContext,
+                inputText: trimmed
             ) {
                 // Preserve item ID when updating an existing item so edit-diff learning tracks it accurately
                 if let existing = currentDraft.items.first(where: { old in
@@ -763,7 +787,8 @@ public final class GeminiMealAnalyzer: Sendable {
         from dto: AnalyzedComponentDTO,
         resolvedCatalog: [String: ReferenceFoodItem],
         profile: UserProfile,
-        mealContext: MealContext
+        mealContext: MealContext,
+        inputText: String? = nil
     ) -> MealDraftItem? {
         var chosenName = dto.name.trimmingCharacters(in: .whitespacesAndNewlines)
         var chosenFoodID = dto.matchedFoodId
@@ -809,6 +834,33 @@ public final class GeminiMealAnalyzer: Sendable {
                 dietType: profile.dietType,
                 limit: 1
             ))?.first
+        }
+
+        // Home-cooked recipe fidelity guardrail: never leak "(restaurant style)" / takeaway recipes into
+        // a Home-cooked meal when a verified home-cooked local recipe exists (e.g. INDB Palak Paneer).
+        let wasRestaurantLabeled = MealMathCalculator.isRestaurantStyleLabel(chosenName)
+            || (matchedRecord.map { MealMathCalculator.isRestaurantStyleLabel($0.name) } ?? false)
+        var swappedToLocalHomeRecipe = false
+
+        if mealContext == .homeCooked && wasRestaurantLabeled {
+            let cleanedName = MealMathCalculator.strippingRestaurantStyleSuffix(from: chosenName)
+            let localCandidates = (try? database.searchReferenceFoods(
+                query: cleanedName,
+                countryPriority: profile.defaultCountry,
+                dietType: profile.dietType,
+                limit: 8
+            )) ?? []
+
+            if let homeMatch = localCandidates.first(where: {
+                MealMathCalculator.isReliableHomeRecipeMatch(dishName: cleanedName, candidate: $0)
+            }) {
+                matchedRecord = homeMatch
+                chosenName = homeMatch.name
+                assumptionNote = "Matched home-cooked recipe (\(homeMatch.name)) for Home-cooked setting."
+                swappedToLocalHomeRecipe = true
+            } else {
+                chosenName = cleanedName
+            }
         }
 
         let per100g: NutrientProfile
@@ -858,12 +910,22 @@ public final class GeminiMealAnalyzer: Sendable {
             || (mealContext == .packaged)
 
         let suggestedOilRichness: OilRichnessLevel = {
-            guard !isPackaged,
-                  let raw = dto.oilRichness?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                  let parsed = OilRichnessLevel(rawValue: raw) else {
-                return .normal
+            guard !isPackaged else { return .normal }
+            var level = dto.oilRichness
+                .flatMap { OilRichnessLevel(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                ?? .normal
+
+            if mealContext == .homeCooked {
+                if swappedToLocalHomeRecipe {
+                    if level == .rich { level = .normal }
+                } else if wasRestaurantLabeled {
+                    // Restaurant-style base record with no local home swap: step down fat richness
+                    level = (level == .rich) ? .normal : .light
+                } else if level == .rich && !Self.textExplicitlyMentionsRichOil(inputText) {
+                    level = .normal
+                }
             }
-            return parsed
+            return level
         }()
 
         return MealDraftItem(
@@ -884,6 +946,24 @@ public final class GeminiMealAnalyzer: Sendable {
             reconciliationNote: reconciliationNote,
             alternatives: safeAlternatives
         )
+    }
+
+    private static func textExplicitlyMentionsRestaurant(_ text: String?) -> Bool {
+        guard let lower = text?.lowercased(), !lower.isEmpty else { return false }
+        let markers = [
+            "restaurant", "takeout", "take-out", "takeaway", "take-away",
+            "delivery", "ordered", "dhaba", "uber eats", "just eat", "swiggy", "zomato"
+        ]
+        return markers.contains(where: { lower.contains($0) })
+    }
+
+    private static func textExplicitlyMentionsRichOil(_ text: String?) -> Bool {
+        guard let lower = text?.lowercased(), !lower.isEmpty else { return false }
+        let markers = [
+            "extra oil", "extra ghee", "lots of ghee", "lots of butter", "extra butter",
+            "heavy cream", "double cream", "deep fried", "deep-fried", "very oily", "rich gravy"
+        ]
+        return markers.contains(where: { lower.contains($0) })
     }
 
     // MARK: - Tool Schema Declarations

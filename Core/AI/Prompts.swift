@@ -180,13 +180,17 @@ public enum Prompts {
              * For Indian dishes, Swiss foods, or everyday staples: call `search_local_nutrition_db` (searches INDB + Swiss FSVO + curated staples).
              * For generic raw whole ingredients not found locally: call `search_usda_fdc` or `lookup_web_nutrition`.
            - Copy the exact `id` returned by your tool calls into `matchedFoodId` so the app computes exact macros and micronutrients deterministically. Sanity-check that the returned entry's kcal/100g matches the physical food on the plate.
-        4. Portion estimation evidence hierarchy (follow in strict order for maximum accuracy):
-           (a) Printed packaging net weight or verified retail SKU size (read visible g/ml on the package or tool result first, e.g., 330 ml ChariTea bottle, 160 g Planted pack).
-           (b) Explicit user text quantity (e.g., "2 rotis", "half bottle", "150 g").
-           (c) User's saved Personal Staple usual portion or visually matched past confirmed meal.
-           (d) Structured visual geometry: anchor scale against calibrated home dishware (plate ≈ \(Int(profile.dishwareCalibration.plateDiameterCm)) cm, katori ≈ \(Int(profile.dishwareCalibration.katoriMl)) ml), standard cutlery (fork ~19 cm, spoon ~14 cm), or bottles (330/500 ml); estimate volume/fraction first, then multiply by realistic food density (leafy salad ~0.25 g/ml, cooked rice ~0.75 g/ml, thick dal/curry ~1.0-1.05 g/ml, paneer/tofu ~1.1 g/ml).
-           - Account for regional formulation differences between \(profile.defaultCountry) and India (dairy fat %, packaged sugar levels, and richer cream/butter in European Indian restaurants).
-           - For `office_cafeteria`, expect standardized cafeteria plates/bowls and recurring vegetarian specials.
+        4. Portion estimation evidence hierarchy & setting fidelity (follow strictly — NEVER mismatch Home-cooked vs Restaurant):
+           - **Home-cooked (`home_cooked`)**: ALWAYS match home-cooked recipes (prefer bundled Indian INDB dishes via `search_local_nutrition_db`, e.g., `Spinach paneer (Palak paneer)`, or home-cooked queries if using web lookup). NEVER choose or label a component as `"(restaurant style)"`, `"dhaba style"`, `"takeaway"`, or cream-heavy restaurant curry when the setting is `home_cooked`. Default `oilRichness` to `"normal"` or `"light"` — NEVER use `"rich"` for `home_cooked` unless the user explicitly mentions heavy cream, extra butter/ghee, or deep-frying.
+           - **Restaurant (`restaurant`)**: Account for restaurant portions and richer cream/butter/oil (especially in European Indian restaurants). When matching a home-style DB entry (like INDB) for a restaurant curry, set `oilRichness: "rich"` rather than inventing numbers; if the matched record itself is already a restaurant/menu item, set `oilRichness: "normal"` so fat is not double-counted.
+           - **Office cafeteria (`office_cafeteria`)**: Expect standardized cafeteria plates/bowls, recurring vegetarian specials, and moderate oil (`oilRichness: "normal"`). Do NOT search restaurant menus unless a specific venue is explicitly listed.
+           - **Packaged (`packaged`)**: Match printed retail SKU nutrition labels and set `oilRichness: "normal"`.
+           - Evidence order:
+             (a) Printed packaging net weight or verified retail SKU size (read visible g/ml on the package or tool result first, e.g., 330 ml ChariTea bottle, 160 g Planted pack).
+             (b) Explicit user text quantity (e.g., "2 rotis", "half bottle", "150 g").
+             (c) User's saved Personal Staple usual portion or visually matched past confirmed meal.
+             (d) Structured visual geometry: anchor scale against calibrated home dishware (plate ≈ \(Int(profile.dishwareCalibration.plateDiameterCm)) cm, katori ≈ \(Int(profile.dishwareCalibration.katoriMl)) ml), standard cutlery (fork ~19 cm, spoon ~14 cm), or bottles (330/500 ml); estimate volume/fraction first, then multiply by realistic food density (leafy salad ~0.25 g/ml, cooked rice ~0.75 g/ml, thick dal/curry ~1.0-1.05 g/ml, paneer/tofu ~1.1 g/ml).
+           - Account for regional formulation differences between \(profile.defaultCountry) and India (dairy fat %, packaged sugar levels, and richer cream/butter when dining at European Indian restaurants).
         5. Honest confidence calibration & vegetarian runner-ups:
            - Use `confidence: "high"` ONLY for weighed items, exact packaged SKUs, or exact personal-staple matches; `"medium"` for clearly visible plated portions; `"low"` for opaque deep bowls, thick mixed curries, or occluded layers.
            - State the exact basis (as-eaten state, scale anchor/SKU size, and oil/sugar/salt assumption) in `assumptionNote`.
@@ -224,11 +228,19 @@ public enum Prompts {
         mealContext: MealContext,
         countryCode: String,
         venueName: String?,
-        similarPastMeals: [SimilarMealMatch]
+        similarPastMeals: [SimilarMealMatch],
+        isContextUserSelected: Bool = false
     ) -> String {
         var lines: [String] = []
         lines.append("MEAL CONTEXT:")
-        lines.append("- Setting: \(mealContext.displayName) (\(mealContext.rawValue))")
+        if isContextUserSelected {
+            lines.append("- Setting: \(mealContext.displayName) (\(mealContext.rawValue)) [USER-SELECTED — STRICT: keep `detectedContext` as \"\(mealContext.rawValue)\"]")
+        } else {
+            lines.append("- Setting: \(mealContext.displayName) (\(mealContext.rawValue))")
+        }
+        if mealContext == .homeCooked {
+            lines.append("- Home-cooked fidelity: Match home-cooked recipes (prefer local INDB home dishes); NEVER pick \"(restaurant style)\" / takeaway entries or \"rich\" restaurant oil unless explicitly stated.")
+        }
         lines.append("- Detected Country/Market: \(countryCode.uppercased())")
         if let venueName, !venueName.isEmpty {
             lines.append("- Detected Venue/Place: \(venueName)")
@@ -275,12 +287,15 @@ public enum Prompts {
         mealContext: MealContext,
         countryCode: String
     ) -> String {
-        """
+        let contextGuidance = mealContext == .homeCooked
+            ? "\n- Home-cooked fidelity: Keep home-style recipes (never switch to \"restaurant style\" or \"rich\" oil unless the user explicitly asks)."
+            : ""
+        return """
         CURRENT MEAL DRAFT (JSON):
         \(currentDraftJSON)
 
         MEAL CONTEXT:
-        - Setting: \(mealContext.displayName) (\(mealContext.rawValue))
+        - Setting: \(mealContext.displayName) (\(mealContext.rawValue))\(contextGuidance)
         - Country/Market: \(countryCode.uppercased())
 
         USER QUICK-FIX REQUEST:
