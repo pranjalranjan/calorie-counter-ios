@@ -149,6 +149,9 @@ public enum AppConfig {
         public static let lightOilFatReductionFraction: Double = 0.15
         /// Typical additional cooking fat for rich/European-restaurant curries (+4 g fat per 100 g cooked dish = +10 g per 250 g bowl).
         public static let richOilExtraFatPer100g: Double = 4.0
+        /// Minimum per-100g fat (g) for a cooked dish to auto-adjust cooking oil when switching meal context
+        /// (avoids adding restaurant oil to raw fruit, plain steamed veg, or black tea/coffee).
+        public static let contextAdjustableMinFatPer100g: Double = 1.0
         public static let maxSaneKcalPer100g: Double = 950.0
         public static let maxSaneMacroSumPer100g: Double = 105.0
         public static let atwaterSanityMinKcal: Double = 40.0

@@ -1325,4 +1325,204 @@ final class CalorieCounterPhase2Tests: XCTestCase {
         XCTAssertTrue(decoded2.firstFunctionCalls.isEmpty)
         XCTAssertNil(decoded2.firstText)
     }
+
+    // MARK: - 5. Home-Cooked Context Fidelity & Interactive Context Recalculation
+
+    func testHomeCookedContextLockedAndReplacesRestaurantStylePalakPaneerWithINDBHomeRecipe() async throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        // Simulate Gemini ignoring Home-cooked and returning a restaurant-style dish + rich oil
+        let restaurantLeakJSON = """
+        {
+          "mealSummary": "Palak Paneer & Roti",
+          "detectedContext": "restaurant",
+          "components": [
+            {
+              "name": "Palak paneer (restaurant style)",
+              "matchedFoodId": null,
+              "quantity": 1,
+              "unit": "bowl",
+              "gramsEstimate": 250,
+              "oilRichness": "rich",
+              "confidence": "medium",
+              "assumptionNote": "Restaurant-style spinach paneer curry.",
+              "fallbackPer100g": { "kcal": 175, "proteinG": 7.0, "carbsG": 6.0, "fatG": 13.0 },
+              "alternatives": []
+            }
+          ]
+        }
+        """
+        let mockGemini = MockGeminiAPI(
+            responses: [
+                GeminiGenerateResponse(
+                    candidates: [GeminiCandidate(content: GeminiContent(role: "model", parts: [.text(restaurantLeakJSON)]))]
+                )
+            ]
+        )
+        let analyzer = GeminiMealAnalyzer(
+            database: db,
+            gemini: mockGemini,
+            openFoodFacts: OpenFoodFactsClient(database: db),
+            usda: USDAClient(database: db)
+        )
+
+        let draft = try await analyzer.analyzeMeal(
+            MealAnalysisRequest(
+                inputText: "palak paneer",
+                rawImageData: nil,
+                locationContext: ResolvedMealLocation(mealContext: .homeCooked, countryCode: "CH", venueName: "Nearby Restaurant"),
+                profile: UserProfile(),
+                isContextUserSelected: true
+            )
+        )
+
+        // 1. User-selected Home-cooked must remain locked and drop stale restaurant venue
+        XCTAssertEqual(draft.mealContext, .homeCooked)
+        XCTAssertNil(draft.venueName)
+
+        // 2. Restaurant-style Palak Paneer must be replaced with bundled INDB home-cooked recipe
+        XCTAssertEqual(draft.items.count, 1)
+        let item = try XCTUnwrap(draft.items.first)
+        XCTAssertEqual(item.matchedFoodID, "indb:ASC215")
+        XCTAssertEqual(item.sourceType, .indb)
+        XCTAssertEqual(item.oilRichness, .normal)
+        XCTAssertFalse(item.name.lowercased().contains("restaurant"))
+        XCTAssertTrue(item.hasMicronutrientData)
+        // 250g * 4.763g fat/100g ≈ 11.9g fat (instead of 29-42g restaurant fat!)
+        XCTAssertEqual(item.computedNutrition.macros.fatG, 11.91, accuracy: 0.2)
+
+        // 3. Prompt must explicitly communicate strict user-selected Home-cooked fidelity
+        let promptSent = mockGemini.recordedCalls.first?.contents.first?.parts.compactMap(\.text).joined(separator: "\n") ?? ""
+        XCTAssertTrue(promptSent.contains("USER-SELECTED — STRICT"))
+        XCTAssertTrue(promptSent.contains("Home-cooked fidelity"))
+    }
+
+    func testApplyMealContextChangeRecalculatesCaloriesAndSwapsRestaurantStyleToHomeRecipe() throws {
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        let restaurantPalak = MealDraftItem(
+            name: "Palak paneer (restaurant style)",
+            matchedFoodID: "web:palak_restaurant",
+            quantity: 1,
+            unit: "bowl",
+            gramsEquivalent: 250,
+            per100g: NutrientProfile(
+                macros: MacroNutrients(kcal: 165, proteinG: 7.0, carbsG: 6.5, fatG: 11.6, fiberG: 2.0)
+            ),
+            oilRichness: .normal,
+            isCookedDish: true,
+            hasMicronutrientData: false,
+            sourceType: .webGrounded
+        )
+        let richRoti = MealDraftItem(
+            name: "Whole wheat roti",
+            matchedFoodID: "indb:roti",
+            quantity: 2,
+            unit: "roti",
+            gramsEquivalent: 70,
+            per100g: NutrientProfile(
+                macros: MacroNutrients(kcal: 297, proteinG: 9.8, carbsG: 56.0, fatG: 1.5, fiberG: 7.0)
+            ),
+            oilRichness: .rich,
+            isCookedDish: true,
+            hasMicronutrientData: true,
+            sourceType: .indb
+        )
+        let packagedTea = MealDraftItem(
+            name: "ChariTea Red",
+            matchedFoodID: "curated:charitea_red_330ml",
+            quantity: 1,
+            unit: "bottle",
+            gramsEquivalent: 330,
+            per100g: NutrientProfile(macros: MacroNutrients(kcal: 18, carbsG: 4.3, sugarG: 4.3)),
+            oilRichness: .normal,
+            isCookedDish: false,
+            hasMicronutrientData: false,
+            sourceType: .curated
+        )
+
+        var draft = MealDraft(
+            summary: "Palak Paneer & Roti",
+            mealContext: .restaurant,
+            venueName: "Indian Palace",
+            locationCountry: "CH",
+            items: [restaurantPalak, richRoti, packagedTea]
+        )
+
+        // Initial restaurant fat: 29.0g (palak) + 3.85g (rich roti) + 0g (tea) = 32.85g
+        XCTAssertEqual(draft.items[0].computedNutrition.macros.fatG, 29.0, accuracy: 0.05)
+
+        let homeResult = draft.applyMealContextChange(to: .homeCooked) { dishQuery in
+            let matches = (try? db.searchReferenceFoods(
+                query: dishQuery,
+                countryPriority: "CH",
+                dietType: .ovoLactoVegetarian,
+                limit: 8
+            )) ?? []
+            return matches.first(where: {
+                MealMathCalculator.isReliableHomeRecipeMatch(dishName: dishQuery, candidate: $0)
+            })
+        }
+
+        XCTAssertEqual(draft.mealContext, .homeCooked)
+        XCTAssertNil(draft.venueName)
+        XCTAssertEqual(draft.items[0].matchedFoodID, "indb:ASC215")
+        XCTAssertEqual(draft.items[0].sourceType, .indb)
+        XCTAssertEqual(draft.items[0].oilRichness, .normal)
+        XCTAssertEqual(draft.items[0].computedNutrition.macros.fatG, 11.91, accuracy: 0.2)
+        XCTAssertEqual(draft.items[1].oilRichness, .normal)
+        // Packaged drink stays completely unchanged
+        XCTAssertEqual(draft.items[2].computedNutrition.macros.kcal, 59.4, accuracy: 0.05)
+        XCTAssertEqual(draft.items[2].computedNutrition.macros.fatG, 0.0, accuracy: 0.01)
+        XCTAssertLessThan(homeResult.kcalDelta, -200)
+        XCTAssertLessThan(homeResult.fatDeltaG, -18)
+        XCTAssertTrue(homeResult.summaryMessage?.contains("Home-cooked") == true)
+        XCTAssertEqual(homeResult.swappedToHomeRecipeNames.count, 1)
+
+        // Switching back Home-cooked -> Restaurant boosts cooked dishes to .rich while leaving packaged tea untouched
+        let homeKcal = draft.totalMacros.kcal
+        let restResult = draft.applyMealContextChange(to: .restaurant)
+        XCTAssertEqual(draft.mealContext, .restaurant)
+        XCTAssertEqual(draft.items[0].oilRichness, .rich)
+        XCTAssertEqual(draft.items[1].oilRichness, .rich)
+        XCTAssertEqual(draft.items[2].computedNutrition.macros.kcal, 59.4, accuracy: 0.05)
+        XCTAssertGreaterThan(restResult.kcalDelta, 100)
+        XCTAssertGreaterThan(draft.totalMacros.kcal, homeKcal + 100)
+
+        // Switching Restaurant -> Home-cooked returns cleanly back to the exact home-cooked total
+        _ = draft.applyMealContextChange(to: .homeCooked)
+        XCTAssertEqual(draft.totalMacros.kcal, homeKcal, accuracy: 0.05)
+    }
+
+    func testHomeRecipeMatchGuardRejectsKoftaAndStripsRestaurantSuffixes() throws {
+        XCTAssertEqual(
+            MealMathCalculator.strippingRestaurantStyleSuffix(from: "Palak paneer (restaurant style)"),
+            "Palak paneer"
+        )
+        XCTAssertEqual(
+            MealMathCalculator.strippingRestaurantStyleSuffix(from: "Dal Makhani - Dhaba Style"),
+            "Dal Makhani"
+        )
+        XCTAssertEqual(
+            MealMathCalculator.strippingRestaurantStyleSuffix(from: "Paneer Tikka Masala (Takeaway)"),
+            "Paneer Tikka Masala"
+        )
+
+        let (db, tempPath) = try makeTestDatabase()
+        defer { try? FileManager.default.removeItem(atPath: tempPath) }
+
+        let candidates = try db.searchReferenceFoods(
+            query: "Palak paneer",
+            countryPriority: "CH",
+            dietType: .ovoLactoVegetarian,
+            limit: 8
+        )
+        let homePalak = try XCTUnwrap(candidates.first(where: { $0.id == "indb:ASC215" }))
+        let koftaPalak = try XCTUnwrap(candidates.first(where: { $0.id == "indb:ASC206" }))
+
+        XCTAssertTrue(MealMathCalculator.isReliableHomeRecipeMatch(dishName: "Palak paneer", candidate: homePalak))
+        XCTAssertFalse(MealMathCalculator.isReliableHomeRecipeMatch(dishName: "Palak paneer", candidate: koftaPalak))
+    }
 }

@@ -231,11 +231,286 @@ public struct MealDraft: Equatable, Sendable {
             multimodalEmbedding: embedding
         )
     }
+
+    /// Updates `mealContext` and deterministically adjusts cooked items (switching restaurant-labeled items
+    /// to verified home recipes when available, cleaning "(restaurant style)" suffixes, and adjusting
+    /// `oilRichness` + recalculating calories/fat immediately).
+    @discardableResult
+    public mutating func applyMealContextChange(
+        to newContext: MealContext,
+        localHomeMatchLookup: ((String) -> ReferenceFoodItem?)? = nil
+    ) -> MealContextChangeResult {
+        let previousContext = mealContext
+        guard newContext != previousContext else {
+            return MealContextChangeResult(
+                previousContext: previousContext,
+                newContext: newContext,
+                kcalDelta: 0,
+                fatDeltaG: 0,
+                itemsAdjustedCount: 0,
+                swappedToHomeRecipeNames: []
+            )
+        }
+
+        let beforeKcal = totalMacros.kcal
+        let beforeFatG = totalMacros.fatG
+        mealContext = newContext
+        if newContext != .restaurant {
+            venueName = nil
+        }
+
+        var adjustedCount = 0
+        var swappedHomeNames: [String] = []
+
+        for idx in items.indices {
+            if newContext == .packaged {
+                if items[idx].oilRichness != .normal {
+                    items[idx].applyOilRichness(.normal)
+                    adjustedCount += 1
+                }
+                continue
+            }
+
+            guard items[idx].isCookedDish else { continue }
+
+            switch newContext {
+            case .homeCooked:
+                let wasRestaurantLabeled = MealMathCalculator.isRestaurantStyleLabel(items[idx].name)
+                    || (items[idx].assumptionNote.map(MealMathCalculator.isRestaurantStyleLabel) ?? false)
+
+                if wasRestaurantLabeled {
+                    let cleanedName = MealMathCalculator.strippingRestaurantStyleSuffix(from: items[idx].name)
+                    if let homeMatch = localHomeMatchLookup?(cleanedName),
+                       MealMathCalculator.isReliableHomeRecipeMatch(dishName: cleanedName, candidate: homeMatch) {
+                        items[idx].name = homeMatch.name
+                        items[idx].matchedFoodID = homeMatch.id
+                        items[idx].per100g = homeMatch.per100g
+                        items[idx].availableServings = homeMatch.servings
+                        items[idx].hasMicronutrientData = homeMatch.hasMicronutrients
+                        items[idx].sourceType = homeMatch.source
+                        items[idx].sourceRef = homeMatch.sourceURL ?? homeMatch.id
+                        items[idx].reconciliationNote = homeMatch.reconciliationNote
+                        items[idx].oilRichness = .normal
+                        items[idx].assumptionNote = "Switched to home-cooked recipe (\(homeMatch.name)) after changing context to Home-cooked."
+                        items[idx].recalculate()
+                        swappedHomeNames.append(homeMatch.name)
+                        adjustedCount += 1
+                        continue
+                    }
+
+                    // No exact local home recipe found: strip the misleading restaurant suffix and step fat down.
+                    if cleanedName != items[idx].name {
+                        items[idx].name = cleanedName
+                    }
+                    if items[idx].oilRichness == .rich {
+                        items[idx].applyOilRichness(.normal)
+                    } else if items[idx].oilRichness == .normal {
+                        items[idx].applyOilRichness(.light)
+                    } else {
+                        items[idx].recalculate()
+                    }
+                    adjustedCount += 1
+                    continue
+                }
+
+                if items[idx].oilRichness == .rich {
+                    items[idx].applyOilRichness(.normal)
+                    adjustedCount += 1
+                } else if previousContext == .restaurant,
+                          items[idx].oilRichness == .normal,
+                          items[idx].per100g.macros.fatG >= AppConfig.NutritionMath.contextAdjustableMinFatPer100g {
+                    items[idx].applyOilRichness(.light)
+                    adjustedCount += 1
+                }
+
+            case .restaurant:
+                if items[idx].oilRichness == .light {
+                    items[idx].applyOilRichness(.normal)
+                    adjustedCount += 1
+                } else if items[idx].oilRichness == .normal,
+                          !MealMathCalculator.isRestaurantStyleLabel(items[idx].name),
+                          items[idx].per100g.macros.fatG >= AppConfig.NutritionMath.contextAdjustableMinFatPer100g {
+                    items[idx].applyOilRichness(.rich)
+                    adjustedCount += 1
+                }
+
+            case .officeCafeteria:
+                var changed = false
+                if MealMathCalculator.isRestaurantStyleLabel(items[idx].name) {
+                    items[idx].name = MealMathCalculator.strippingRestaurantStyleSuffix(from: items[idx].name)
+                    changed = true
+                }
+                if items[idx].oilRichness == .rich {
+                    items[idx].applyOilRichness(.normal)
+                    changed = true
+                }
+                if changed {
+                    adjustedCount += 1
+                }
+
+            case .packaged:
+                break
+            }
+        }
+
+        let kcalDelta = totalMacros.kcal - beforeKcal
+        let fatDeltaG = totalMacros.fatG - beforeFatG
+        return MealContextChangeResult(
+            previousContext: previousContext,
+            newContext: newContext,
+            kcalDelta: kcalDelta,
+            fatDeltaG: fatDeltaG,
+            itemsAdjustedCount: adjustedCount,
+            swappedToHomeRecipeNames: swappedHomeNames
+        )
+    }
+}
+
+/// Summary returned after switching a draft's `MealContext` so the UI can explain exact calorie/fat adjustments.
+public struct MealContextChangeResult: Equatable, Sendable {
+    public let previousContext: MealContext
+    public let newContext: MealContext
+    public let kcalDelta: Double
+    public let fatDeltaG: Double
+    public let itemsAdjustedCount: Int
+    public let swappedToHomeRecipeNames: [String]
+
+    public init(
+        previousContext: MealContext,
+        newContext: MealContext,
+        kcalDelta: Double,
+        fatDeltaG: Double,
+        itemsAdjustedCount: Int,
+        swappedToHomeRecipeNames: [String]
+    ) {
+        self.previousContext = previousContext
+        self.newContext = newContext
+        self.kcalDelta = kcalDelta
+        self.fatDeltaG = fatDeltaG
+        self.itemsAdjustedCount = itemsAdjustedCount
+        self.swappedToHomeRecipeNames = swappedToHomeRecipeNames
+    }
+
+    public var hasNutritionChange: Bool {
+        abs(kcalDelta) >= 1.0 || abs(fatDeltaG) >= 0.1
+    }
+
+    public var summaryMessage: String? {
+        guard previousContext != newContext else { return nil }
+        if hasNutritionChange {
+            let roundedKcal = Int(kcalDelta.rounded())
+            let kcalSign = roundedKcal > 0 ? "+" : ""
+            let fatSign = fatDeltaG > 0 ? "+" : ""
+            let fatText = String(format: "%@%.1fg fat", fatSign, fatDeltaG)
+            if !swappedToHomeRecipeNames.isEmpty {
+                let names = swappedToHomeRecipeNames.joined(separator: ", ")
+                return "Updated for \(newContext.displayName): \(kcalSign)\(roundedKcal) kcal, \(fatText) (matched home recipe: \(names))."
+            }
+            return "Updated cooking oil for \(newContext.displayName): \(kcalSign)\(roundedKcal) kcal, \(fatText)."
+        }
+        if itemsAdjustedCount > 0 {
+            return "Updated items for \(newContext.displayName)."
+        }
+        return "Context set to \(newContext.displayName) (no cooking-oil adjustment needed for these items)."
+    }
 }
 
 /// Deterministic nutrition math engine: handles unit-to-gram conversion, oil/richness adjustments,
 /// and per-100g Atwater sanity validation so calories and macros are never freehand-estimated by the LLM.
 public enum MealMathCalculator {
+    private static let restaurantStyleMarkers: [String] = [
+        "restaurant style",
+        "restaurant-style",
+        "(restaurant)",
+        "dhaba style",
+        "dhaba-style",
+        "takeaway",
+        "take-away",
+        "takeout",
+        "take-out"
+    ]
+
+    private static let homeMatchStopWords: Set<String> = [
+        "with", "and", "the", "for", "from", "style", "homemade", "home", "cooked",
+        "indian", "curry", "dish", "bowl", "plate", "gravy", "fresh", "plain", "spiced"
+    ]
+
+    /// Preparation/dish-form qualifiers that fundamentally change calories/fat; reject a candidate
+    /// containing one of these unless the user's dish name ALSO asks for it.
+    private static let homeMatchDisqualifiers: Set<String> = [
+        "kofta", "poori", "puri", "parantha", "paratha", "pulao", "pulav", "biryani",
+        "sandwich", "roll", "wrap", "pakora", "pakoda", "bhaji", "fried", "fry",
+        "chilli", "chili", "korma", "makhani", "butter", "shahi", "malai", "tikka",
+        "samosa", "kachori", "cutlet", "vada", "dosa", "idli", "soup", "salad", "raita"
+    ]
+
+    /// Returns true if a dish name or assumption note explicitly indicates a restaurant/dhaba/takeaway recipe.
+    public static func isRestaurantStyleLabel(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return restaurantStyleMarkers.contains(where: { lower.contains($0) })
+    }
+
+    /// Removes misleading restaurant/dhaba/takeaway suffixes (e.g., `"Palak paneer (restaurant style)"` -> `"Palak paneer"`).
+    public static func strippingRestaurantStyleSuffix(from name: String) -> String {
+        let patterns = [
+            #"\(\s*(?:restaurant|dhaba|take[-\s]?away|take[-\s]?out)(?:[-\s]+style)?\s*\)"#,
+            #"\b(?:restaurant|dhaba)[-\s]+style\b"#,
+            #"\b(?:take[-\s]?away|take[-\s]?out)\b"#
+        ]
+        var cleaned = name
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+                cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+            }
+        }
+        cleaned = cleaned
+            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-,:")))
+        return cleaned.isEmpty ? name : cleaned
+    }
+
+    /// Verifies that a local DB record (Indian INDB or Personal Staple) is a trustworthy home-cooked match
+    /// for a cleaned dish name (e.g. `"Palak paneer"` matches `"Spinach paneer (Palak paneer)"`, while
+    /// rejecting `"Spinach paneer kofta curry"`).
+    public static func isReliableHomeRecipeMatch(dishName: String, candidate: ReferenceFoodItem) -> Bool {
+        guard candidate.source == .indb || candidate.source == .personalStaple else { return false }
+        guard !isRestaurantStyleLabel(candidate.name) else { return false }
+
+        let dishTokens = significantTokens(from: dishName)
+        guard !dishTokens.isEmpty else { return false }
+
+        let candidateHaystack = "\(candidate.name) \(candidate.aliases)".lowercased()
+        let candidateTokens = Set(alphanumericWords(from: candidateHaystack))
+
+        // Every significant token in the dish name must be present in the candidate's name or aliases
+        guard dishTokens.allSatisfy({ token in
+            candidateTokens.contains(token) || candidateHaystack.contains(token)
+        }) else {
+            return false
+        }
+
+        // Reject fried / kofta / poori / butter / malai variants unless the dish name itself contains them
+        let dishWordSet = Set(alphanumericWords(from: dishName.lowercased()))
+        for qualifier in homeMatchDisqualifiers {
+            if candidateTokens.contains(qualifier) && !dishWordSet.contains(qualifier) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static func significantTokens(from text: String) -> [String] {
+        alphanumericWords(from: text.lowercased()).filter { $0.count >= 3 && !homeMatchStopWords.contains($0) }
+    }
+
+    private static func alphanumericWords(from text: String) -> [String] {
+        let cleaned = text.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
+        return String(cleaned)
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+    }
     public static func computeItemNutrition(
         per100g: NutrientProfile,
         grams: Double,
