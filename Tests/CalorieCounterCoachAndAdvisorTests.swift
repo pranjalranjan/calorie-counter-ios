@@ -400,4 +400,198 @@ final class CalorieCounterCoachAndAdvisorTests: XCTestCase {
         )
         XCTAssertEqual(NutritionHealthAdvisor.defaultSelectedMacroKind(from: report), .sugar)
     }
+
+    func testSugarSourceClassifierSeparatesWholeFruitAndPlainDairyFromJuicesAndSweets() {
+        // Whole intact fruits, vegetables, and plain unsweetened dairy -> wholeFood
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Banana", sourceType: .indb, mealContext: .homeCooked),
+            .wholeFood
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Apple", sourceType: .swissFSVO, mealContext: .homeCooked),
+            .wholeFood
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Plain Greek Yogurt", sourceType: .swissFSVO, mealContext: .homeCooked),
+            .wholeFood
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Vollmilch (Whole Milk)", sourceType: .swissFSVO, mealContext: .homeCooked),
+            .wholeFood
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Dahi (Plain Curd)", sourceType: .indb, mealContext: .homeCooked),
+            .wholeFood
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Unsweetened Soy Milk", sourceType: .openFoodFacts, mealContext: .packaged),
+            .wholeFood
+        )
+
+        // Juices, smoothies, flavored yogurts, iced teas, desserts, and generic packaged snacks -> freeSugar
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Multivitamin Juice", sourceType: .openFoodFacts, mealContext: .packaged),
+            .freeSugar
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Apple Juice", sourceType: .swissFSVO, mealContext: .officeCafeteria),
+            .freeSugar
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Mango Lassi", sourceType: .indb, mealContext: .restaurant),
+            .freeSugar
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Strawberry Yogurt", sourceType: .openFoodFacts, mealContext: .packaged),
+            .freeSugar
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "ChariTea Red", sourceType: .curated, mealContext: .packaged),
+            .freeSugar
+        )
+        XCTAssertEqual(
+            NutritionHealthAdvisor.classifySugarSource(itemName: "Chocolate Cake", sourceType: .swissFSVO, mealContext: .restaurant),
+            .freeSugar
+        )
+    }
+
+    func testSourceAwareMacroWatchlistAvoidsFruitFalseAlarmsAndCitesTopContributors() {
+        let now = Date(timeIntervalSince1970: 1_766_405_000)
+        let profile = UserProfile(sexForBMR: .male, dailyProteinTargetG: 110)
+
+        let fruitOnlyMeal = MealLog(
+            id: "meal_whole_fruit",
+            loggedAt: now,
+            dateKey: "2026-12-22",
+            inputText: "Bananas and apples",
+            mealContext: .homeCooked,
+            items: [
+                MealItem(
+                    mealID: "meal_whole_fruit",
+                    name: "Banana",
+                    quantity: 2,
+                    unit: "piece",
+                    gramsEquivalent: 200,
+                    per100g: NutrientProfile(macros: MacroNutrients(kcal: 89, proteinG: 1.1, carbsG: 23, fatG: 0.3, fiberG: 2.6, sugarG: 12)),
+                    hasMicronutrientData: false,
+                    sourceType: .indb
+                ),
+                MealItem(
+                    mealID: "meal_whole_fruit",
+                    name: "Apple",
+                    quantity: 2,
+                    unit: "piece",
+                    gramsEquivalent: 300,
+                    per100g: NutrientProfile(macros: MacroNutrients(kcal: 52, proteinG: 0.3, carbsG: 14, fatG: 0.2, fiberG: 2.4, sugarG: 10)),
+                    hasMicronutrientData: false,
+                    sourceType: .swissFSVO
+                )
+            ]
+        )
+
+        // 1. 54g total sugar purely from whole fruit vs ≤41g cap -> stays calm (.neutral), NOT red!
+        let fruitReport = NutritionHealthAdvisor.evaluateMacros(
+            macros: fruitOnlyMeal.totalMacros,
+            calorieBudgetKcal: 1639,
+            profile: profile,
+            meals: [fruitOnlyMeal]
+        )
+        XCTAssertEqual(fruitReport.item(for: .sugar)?.status, .neutral)
+        XCTAssertFalse(fruitReport.warnings.contains(where: { $0.kind == .sugar }))
+        XCTAssertEqual(fruitReport.sugarBreakdown.freeSugarG, 0, accuracy: 0.01)
+        XCTAssertEqual(fruitReport.sugarBreakdown.wholeFoodSugarG, 54, accuracy: 0.1)
+        XCTAssertEqual(fruitReport.item(for: .sugar)?.shortLimitLabel, "0g free/≤41g")
+
+        // 2. 30g Multivitamin Juice (free) + 45g whole fruit = 75g total vs ≤41g cap -> soft .watch naming actual sources
+        let juiceMeal = MealLog(
+            id: "meal_juice",
+            loggedAt: now.addingTimeInterval(-1800),
+            dateKey: "2026-12-22",
+            inputText: "Multivitamin juice",
+            mealContext: .packaged,
+            items: [
+                MealItem(
+                    mealID: "meal_juice",
+                    name: "Multivitamin Juice",
+                    quantity: 1,
+                    unit: "glass",
+                    gramsEquivalent: 300,
+                    per100g: NutrientProfile(macros: MacroNutrients(kcal: 45, carbsG: 10.5, sugarG: 10.0)),
+                    hasMicronutrientData: false,
+                    sourceType: .openFoodFacts
+                )
+            ]
+        )
+        let mixedMeals = [fruitOnlyMeal, juiceMeal]
+        let mixedMacros = mixedMeals.reduce(MacroNutrients.zero) { $0 + $1.totalMacros }
+        let mixedReport = NutritionHealthAdvisor.evaluateMacros(
+            macros: mixedMacros,
+            calorieBudgetKcal: 1639,
+            profile: profile,
+            meals: mixedMeals
+        )
+        let mixedSugar = mixedReport.item(for: .sugar)
+        XCTAssertEqual(mixedSugar?.status, .watch)
+        XCTAssertEqual(mixedReport.sugarBreakdown.freeSugarG, 30, accuracy: 0.1)
+        XCTAssertEqual(mixedReport.sugarBreakdown.wholeFoodSugarG, 54, accuracy: 0.1)
+        XCTAssertTrue(mixedSugar?.guidance.contains("Multivitamin Juice") == true)
+        XCTAssertFalse(mixedSugar?.guidance.contains("glazed sauces") == true)
+
+        // Contributor item tags carry .freeSugar vs .wholeFood for the Sugar breakdown UI
+        let contributors = NutritionHealthAdvisor.macroContributors(for: .sugar, meals: mixedMeals)
+        let juiceEntry = contributors.first(where: { $0.id == "meal_juice" })
+        let fruitEntry = contributors.first(where: { $0.id == "meal_whole_fruit" })
+        XCTAssertEqual(juiceEntry?.itemBreakdown.first?.sugarCategory, .freeSugar)
+        XCTAssertEqual(fruitEntry?.itemBreakdown.first?.sugarCategory, .wholeFood)
+
+        // 3. Adding 22g free sugar from cake pushes free sugar to 52g (> 41g cap) -> red .high naming both culprits
+        let cakeMeal = MealLog(
+            id: "meal_cake",
+            loggedAt: now,
+            dateKey: "2026-12-22",
+            inputText: "Chocolate cake",
+            mealContext: .restaurant,
+            items: [
+                MealItem(
+                    mealID: "meal_cake",
+                    name: "Chocolate Cake",
+                    quantity: 1,
+                    unit: "slice",
+                    gramsEquivalent: 100,
+                    per100g: NutrientProfile(macros: MacroNutrients(kcal: 380, proteinG: 5, carbsG: 48, fatG: 18, sugarG: 22, saturatedFatG: 9)),
+                    hasMicronutrientData: false,
+                    sourceType: .swissFSVO
+                )
+            ]
+        )
+        let heavyMeals = [fruitOnlyMeal, juiceMeal, cakeMeal]
+        let heavyMacros = heavyMeals.reduce(MacroNutrients.zero) { $0 + $1.totalMacros }
+        let heavyReport = NutritionHealthAdvisor.evaluateMacros(
+            macros: heavyMacros,
+            calorieBudgetKcal: 1639,
+            profile: profile,
+            meals: heavyMeals
+        )
+        XCTAssertEqual(heavyReport.item(for: .sugar)?.status, .high)
+        XCTAssertTrue(heavyReport.item(for: .sugar)?.guidance.contains("Multivitamin Juice") == true)
+        XCTAssertTrue(heavyReport.item(for: .sugar)?.guidance.contains("Chocolate Cake") == true)
+
+        // 4. Coach snapshot context exposes free vs whole-food sugar split explicitly
+        let snapshot = CoachDailySnapshot(
+            dateKey: "2026-12-22",
+            eatenMacros: mixedMacros,
+            eatenMicros: .empty,
+            energy: DailyEnergyLog(dateKey: "2026-12-22", steps: 6500, restingKcal: 1700, activeKcal: 339, source: .pedometer),
+            calorieBudgetKcal: 1639,
+            remainingBudgetKcal: 1639 - mixedMacros.kcal,
+            netDeficitKcal: 2039 - mixedMacros.kcal,
+            todayMeals: mixedMeals,
+            activeFast: nil,
+            macroReport: mixedReport,
+            todayMicroAdvisories: [],
+            weeklyMicroAdvisories: []
+        )
+        let coachContext = NutritionConsultantService.formatSnapshotContext(snapshot: snapshot, profile: profile, now: now)
+        XCTAssertTrue(coachContext.contains("est. 30g free/juice/added; 54g whole fruit/dairy"))
+    }
 }

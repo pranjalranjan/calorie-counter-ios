@@ -255,10 +255,12 @@ public enum AppConfig {
 
     /// Evidence-based daily macro guardrails tailored for sustainable fat loss & metabolic health.
     public enum MacroThresholds {
-        /// Recommended total sugar cap (g/day) for weight loss (~10% of a ~2000 kcal budget, capped at 50g).
+        /// Recommended free/added sugar cap (g/day) for weight loss (~10% of daily kcal budget, clamped 35–50g per WHO).
         public static let sugarMaxFractionOfKcal: Double = 0.10
         public static let sugarAbsoluteMaxG: Double = 50.0
         public static let sugarFloorMaxG: Double = 35.0
+        /// Fraction of the free-sugar cap at which free sugar triggers a soft "Watch" check-in when total sugar exceeds cap.
+        public static let freeSugarWatchFractionOfCap: Double = 0.60
         /// Upper fat share of calorie budget before flagging as excessive for fat loss (32% of budget).
         public static let fatMaxFractionOfKcal: Double = 0.32
         /// Saturated fat upper limit (10% of calorie budget, AHA/WHO guideline).
