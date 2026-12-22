@@ -220,11 +220,40 @@ public struct GeminiGenerationConfig: Encodable, Sendable {
     }
 }
 
+public struct GeminiUsageMetadata: Decodable, Equatable, Sendable {
+    public let promptTokenCount: Int?
+    public let candidatesTokenCount: Int?
+    public let thoughtsTokenCount: Int?
+    public let totalTokenCount: Int?
+
+    public init(
+        promptTokenCount: Int? = nil,
+        candidatesTokenCount: Int? = nil,
+        thoughtsTokenCount: Int? = nil,
+        totalTokenCount: Int? = nil
+    ) {
+        self.promptTokenCount = promptTokenCount
+        self.candidatesTokenCount = candidatesTokenCount
+        self.thoughtsTokenCount = thoughtsTokenCount
+        self.totalTokenCount = totalTokenCount
+    }
+
+    /// Total output tokens billed (candidate output + internal thinking tokens).
+    public var billedOutputTokens: Int {
+        (candidatesTokenCount ?? 0) + (thoughtsTokenCount ?? 0)
+    }
+}
+
 public struct GeminiGenerateResponse: Decodable, Sendable {
     public let candidates: [GeminiCandidate]?
+    public let usageMetadata: GeminiUsageMetadata?
 
-    public init(candidates: [GeminiCandidate]?) {
+    public init(
+        candidates: [GeminiCandidate]?,
+        usageMetadata: GeminiUsageMetadata? = nil
+    ) {
         self.candidates = candidates
+        self.usageMetadata = usageMetadata
     }
 
     /// Concatenates non-thought text parts from the primary candidate, returning `nil` if empty.
@@ -303,10 +332,19 @@ public struct GeminiGroundingWeb: Decodable, Sendable {
 public struct GroundedNutritionResult: Sendable {
     public let item: ReferenceFoodItem
     public let citations: [String]
+    public let usage: GeminiUsageMetadata?
+    public let wasCacheHit: Bool
 
-    public init(item: ReferenceFoodItem, citations: [String] = []) {
+    public init(
+        item: ReferenceFoodItem,
+        citations: [String] = [],
+        usage: GeminiUsageMetadata? = nil,
+        wasCacheHit: Bool = false
+    ) {
         self.item = item
         self.citations = citations
+        self.usage = usage
+        self.wasCacheHit = wasCacheHit
     }
 }
 
@@ -419,12 +457,17 @@ public final class GeminiClient: GeminiAPIProviding, Sendable {
         guard !normalized.isEmpty else { return nil }
 
         let countryCode = country.uppercased()
-        let cacheKey = "web:\(countryCode):\(normalized.lowercased())"
-        if let cached = try? database?.loadCachedFoods(cacheKey: cacheKey), let first = cached.first {
+        let cacheKey = Self.normalizedWebCacheKey(query: normalized, country: countryCode)
+        let legacyCacheKey = "web:\(countryCode):\(normalized.lowercased())"
+        if let cached = (try? database?.loadCachedFoods(cacheKey: cacheKey))
+            ?? (legacyCacheKey != cacheKey ? (try? database?.loadCachedFoods(cacheKey: legacyCacheKey)) : nil),
+           let first = cached.first {
             guard dietType.allows(first.dietFlag) else { return nil }
             return GroundedNutritionResult(
                 item: first,
-                citations: first.sourceURL.map { [$0] } ?? []
+                citations: first.sourceURL.map { [$0] } ?? [],
+                usage: nil,
+                wasCacheHit: true
             )
         }
 
@@ -434,7 +477,8 @@ public final class GeminiClient: GeminiAPIProviding, Sendable {
             dietType: dietType
         )
 
-        let effectiveThinking = model.normalizedThinkingLevel(thinkingLevel)
+        let cappedThinking = AppConfig.Thinking.capped(thinkingLevel, max: AppConfig.Thinking.groundedNutritionLookup)
+        let effectiveThinking = model.normalizedThinkingLevel(cappedThinking)
         let response = try await generateContent(
             model: model,
             systemInstruction: Prompts.groundedNutritionSystemInstruction,
@@ -456,13 +500,30 @@ public final class GeminiClient: GeminiAPIProviding, Sendable {
             throw GeminiError.decodingFailed("Unexpected web-grounded payload")
         }
 
-        let dietFlag = await DietaryGuardrails.classifySmart(
+        // Resolve dietary flag in 0 extra API calls: deterministic non-veg safety always wins,
+        // otherwise use the inline dietFlag returned in the same grounded JSON response.
+        let deterministicFlag = DietaryGuardrails.classify(
             name: parsed.name,
             category: FoodCategory.webGrounded.displayName,
-            database: database,
-            gemini: self,
-            model: model
+            database: database
         )
+        let dietFlag: DietFlag
+        if deterministicFlag == .nonVeg {
+            dietFlag = .nonVeg
+        } else if let inlineRaw = parsed.dietFlag?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let inlineFlag = DietFlag(rawValue: inlineRaw) {
+            dietFlag = inlineFlag
+            try? database?.saveDietaryClassification(
+                DietaryClassificationRecord(
+                    normalizedName: DietaryGuardrails.normalizedKey(for: parsed.name),
+                    dietFlag: inlineFlag,
+                    source: .llm,
+                    reason: "Inline classification from grounded nutrition lookup."
+                )
+            )
+        } else {
+            dietFlag = deterministicFlag
+        }
         guard dietType.allows(dietFlag) else { return nil }
 
         let macros = MacroNutrients(
@@ -513,11 +574,35 @@ public final class GeminiClient: GeminiAPIProviding, Sendable {
             items: [item]
         )
 
-        return GroundedNutritionResult(item: item, citations: citations)
+        return GroundedNutritionResult(
+            item: item,
+            citations: citations,
+            usage: response.usageMetadata,
+            wasCacheHit: false
+        )
+    }
+
+    /// Normalizes web-search nutrition cache keys by removing punctuation and filler lookup terms
+    /// (e.g. `"ChariTea Red 330ml nutrition facts"` -> `"web:CH:charitea red 330ml"`) so repeat queries hit cache.
+    public static func normalizedWebCacheKey(query: String, country: String) -> String {
+        let fillerWords: Set<String> = [
+            "nutrition", "nutritional", "facts", "fact", "calories", "calorie",
+            "kcal", "macros", "macro", "per", "100g", "100ml", "values", "value", "info"
+        ]
+        let folded = query.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        let alphanumeric = String(folded.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " })
+        let tokens = alphanumeric
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .filter { !fillerWords.contains($0) }
+        let normalizedCore = tokens.isEmpty
+            ? query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            : tokens.joined(separator: " ")
+        return "web:\(country.uppercased()):\(normalizedCore)"
     }
 
     /// LLM-assisted dietary classification for unfamiliar foods, new plant-based brands,
-    /// or regional dishes. Uses configured `dietaryClassification` thinking (`MEDIUM` by default)
+    /// or regional dishes. Uses configured `dietaryClassification` thinking (`LOW` by default)
     /// and results are cached once on-device in SQLite.
     public func classifyDietaryFlag(
         name: String,
@@ -656,6 +741,7 @@ private struct EmbedContentResponse: Decodable {
 private struct GroundedFoodDTO: Decodable {
     let name: String
     let brand: String?
+    let dietFlag: String?
     let standardServingLabel: String?
     let standardServingUnit: String?
     let standardServingGramsOrMl: Double?

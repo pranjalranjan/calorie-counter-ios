@@ -52,7 +52,7 @@ struct MealReviewSheet: View {
                     quickFixSection
                 }
                 componentsSection
-                if !draft.toolTrace.isEmpty {
+                if !draft.toolTrace.isEmpty || draft.apiUsage.totalAPICalls > 0 {
                     toolAuditSection
                 }
             }
@@ -583,14 +583,37 @@ struct MealReviewSheet: View {
 
     private var toolAuditSection: some View {
         Section {
-            DisclosureGroup("Nutrition Lookup Audit (\(draft.toolTrace.count) tool calls)", isExpanded: $showToolTrace) {
+            DisclosureGroup(isExpanded: $showToolTrace) {
+                if draft.apiUsage.totalAPICalls > 0 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bolt.horizontal.circle")
+                            .foregroundStyle(Color.accentColor)
+                        Text(
+                            "\(draft.apiUsage.totalAPICalls) Gemini call\(draft.apiUsage.totalAPICalls == 1 ? "" : "s")" +
+                            (draft.apiUsage.webSearchCallCount > 0 ? " (\(draft.apiUsage.webSearchCallCount) web search)" : "") +
+                            (draft.apiUsage.totalTokens > 0
+                                ? " • \(draft.apiUsage.promptTokens) in / \(draft.apiUsage.outputTokens) out tokens"
+                                : "")
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
                 ForEach(Array(draft.toolTrace.enumerated()), id: \.offset) { _, entry in
                     Text(entry)
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nutrition Lookup Audit (\(draft.toolTrace.count) tool calls)")
+                        .font(.caption)
+                    Text(draft.apiUsage.compactBadgeLabel)
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
                 }
             }
-            .font(.caption)
         }
     }
 

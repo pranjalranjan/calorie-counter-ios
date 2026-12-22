@@ -51,10 +51,20 @@ public enum GeminiThinkingLevel: String, Codable, CaseIterable, Identifiable, Se
     public var displayName: String {
         switch self {
         case .minimal: return "Minimal (Fastest)"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High (Recommended)"
-        case .xhigh: return "Extra High"
+        case .low: return "Low (Lowest Cost)"
+        case .medium: return "Medium (Recommended)"
+        case .high: return "High (Higher Cost)"
+        case .xhigh: return "Extra High (Max Cost)"
+        }
+    }
+
+    public var effortRank: Int {
+        switch self {
+        case .minimal: return 0
+        case .low: return 1
+        case .medium: return 2
+        case .high: return 3
+        case .xhigh: return 4
         }
     }
 
@@ -100,14 +110,23 @@ public enum AppConfig {
         public static let referenceSearchWeights: FTSColumnWeights = .referenceFoodDefault
     }
 
-    /// Task-specific reasoning effort defaults tuned for `gemini-helium`.
+    /// Task-specific reasoning effort defaults tuned for `gemini-helium` to balance accuracy with API cost.
     public enum Thinking {
-        /// Multimodal meal photo/text decomposition and portion reasoning.
-        public static let mealAnalysis: GeminiThinkingLevel = .high
-        /// Multi-source Google Search nutrition lookup and conflict reconciliation.
-        public static let groundedNutritionLookup: GeminiThinkingLevel = .high
-        /// One-time cached dietary classification for unfamiliar regional dishes or brands.
-        public static let dietaryClassification: GeminiThinkingLevel = .medium
+        /// Initial multimodal meal photo/text decomposition and portion reasoning.
+        public static let mealAnalysis: GeminiThinkingLevel = .medium
+        /// Follow-up tool-result rounds and JSON finalization (mechanical mapping does not require deep thinking).
+        public static let toolFollowUp: GeminiThinkingLevel = .low
+        /// Google Search nutrition lookup and conflict reconciliation.
+        public static let groundedNutritionLookup: GeminiThinkingLevel = .low
+        /// One-time cached dietary classification fallback when inline dietFlag is unavailable.
+        public static let dietaryClassification: GeminiThinkingLevel = .low
+        /// Daily AI Nutrition Coach consultation cap.
+        public static let nutritionCoach: GeminiThinkingLevel = .medium
+
+        /// Caps a requested thinking level so lightweight sub-steps never burn high-thinking output tokens.
+        public static func capped(_ requested: GeminiThinkingLevel, max maxLevel: GeminiThinkingLevel) -> GeminiThinkingLevel {
+            requested.effortRank <= maxLevel.effortRank ? requested : maxLevel
+        }
     }
 
     public enum API {
@@ -127,17 +146,22 @@ public enum AppConfig {
     }
 
     public enum Media {
-        public static let uploadMaxDimensionPx: Double = 1024
-        public static let uploadJPEGQuality: Double = 0.78
+        /// 768 px keeps food plates & nutrition labels sharp while cutting image tokens by ~44% vs 1024 px.
+        public static let uploadMaxDimensionPx: Double = 768
+        public static let uploadJPEGQuality: Double = 0.72
         public static let thumbnailMaxDimensionPx: Double = 320
         public static let thumbnailJPEGQuality: Double = 0.68
     }
 
     public enum Agent {
-        public static let maxToolCallRounds: Int = 8
+        /// Batched parallel tool lookups let most meals complete in 2 turns (Round 1 tools -> Round 2 JSON).
+        public static let maxToolCallRounds: Int = 4
+        /// Hard cap on paid Google Search grounded web lookups per meal analysis to prevent cost spikes.
+        public static let maxWebLookupsPerMeal: Int = 2
         public static let maxCatalogItemsInFinalization: Int = 40
         public static let maxSimilarMealsToRetrieve: Int = 3
-        public static let maxVisualReferenceThumbnails: Int = 2
+        /// Attach at most 1 reference thumbnail to avoid duplicating large image token payloads across rounds.
+        public static let maxVisualReferenceThumbnails: Int = 1
         public static let visualReferenceMinSimilarity: Float = 0.78
         public static let maxCorrectionRulesInPrompt: Int = 20
         public static let maxStaplesInPrompt: Int = 15

@@ -110,6 +110,10 @@ struct ProfileView: View {
                         }
                     }
 
+                    Text("Low or Medium uses 3–5× fewer thinking tokens than High while staying accurate for meal photos. Follow-up tool steps & web lookups automatically stay on Low.")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+
                     NavigationLink {
                         SavedPlacesView()
                     } label: {

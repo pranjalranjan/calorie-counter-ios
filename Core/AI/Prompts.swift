@@ -58,12 +58,13 @@ public enum Prompts {
            - Prefer the formulation sold in \(country.uppercased()) (sugar, fat, and bottle/pack sizes vary by country).
            - Verify that per-100g/100ml numbers are NOT accidentally per-serving numbers (sanity-check kcal ≈ 4*protein + 4*carbs + 9*fat).
            - For non-packaged or restaurant dishes with multiple recipes, normalize to a realistic consensus/median value for \(country.uppercased()) rather than an extreme outlier.
-        3. Record your confidence ("high", "medium", or "low") and a concise 1-sentence `reconciliationNote` explaining which source you relied on or how you resolved conflicting values.
+        3. Record your confidence ("high", "medium", or "low"), `dietFlag` ("vegan" | "vegetarian" | "ovo_vegetarian" | "non_veg"), and a concise 1-sentence `reconciliationNote` explaining which source you relied on or how you resolved conflicting values.
 
         Do NOT invent numbers. Return ONLY a compact JSON object (no markdown fences) with these exact keys:
         {
           "name": "Official product or food name",
           "brand": "Brand name or empty string",
+          "dietFlag": "vegan | vegetarian | ovo_vegetarian | non_veg",
           "standardServingLabel": "e.g. 1 bottle (330 ml) or 1 portion (100 g)",
           "standardServingUnit": "bottle | pack | piece | g | ml",
           "standardServingGramsOrMl": 330,
@@ -172,13 +173,14 @@ public enum Prompts {
         2. Cooked / hydrated vs. raw / dry state matching (CRITICAL — prevents 2-3x calorie errors):
            - Always match the AS-EATEN state (cooked rice, cooked dal, cooked pasta, hydrated/cooked pea or soya chunks) unless the user explicitly writes "dry" / "raw" / "uncooked" or names a dry powder (e.g., "1 scoop pea protein isolate").
            - If a tool only returns a dry/raw record for a plated cooked dish, either re-query for the cooked version OR convert `gramsEstimate` to the true dry-weight equivalent and explicitly state the conversion in `assumptionNote`.
-        3. Tool lookup grounding (NEVER fabricate nutrition facts or `matchedFoodId`):
-           - For EVERY component, call the appropriate nutrition lookup tool BEFORE returning your final JSON:
-             * Batch tool calls in parallel in a single turn whenever a plate has multiple components (e.g., query 3-6 ingredients at once rather than one per turn) so lookups finish in 1-2 rounds.
+        3. Tool lookup grounding & efficiency (FREE TOOLS FIRST — minimize turns & avoid redundant web searches):
+           - Batch ALL component lookups in parallel in Round 1 so the entire analysis finishes in **2 turns total** (Round 1 parallel tool batch -> Round 2 final JSON).
+           - Follow this strict cost-free-first order:
              * First check `search_personal_staples` if the item matches a recurring food or brand.
-             * For packaged drinks/snacks/retail products (e.g., ChariTea Red, Planted, Migros/Coop items): call `search_open_food_facts` first; if missing or incomplete, call `lookup_web_nutrition`.
-             * For Indian dishes, Swiss foods, or everyday staples: call `search_local_nutrition_db` (searches INDB + Swiss FSVO + curated staples).
-             * For generic raw whole ingredients not found locally: call `search_usda_fdc` or `lookup_web_nutrition`.
+             * For Indian dishes, breads, rice, dairy, Swiss foods, or everyday staples: call `search_local_nutrition_db` (free on-device 2,020+ item INDB + Swiss FSVO + curated DB).
+             * For packaged drinks/snacks/retail products (e.g., ChariTea Red, Planted, Migros/Coop items): check `search_local_nutrition_db` or `search_open_food_facts` (free) FIRST.
+             * For generic raw whole fruits/vegetables/grains/nuts missing locally: call `search_usda_fdc` (free).
+             * Call `lookup_web_nutrition` ONLY as a strict last resort (max \(AppConfig.Agent.maxWebLookupsPerMeal) per meal) for specific branded packaged SKUs or named restaurant menu items absent from all free tools — NEVER call `lookup_web_nutrition` for everyday home Indian dishes, rotis, rice, fruits, or vegetables already covered locally.
            - Copy the exact `id` returned by your tool calls into `matchedFoodId` so the app computes exact macros and micronutrients deterministically. Sanity-check that the returned entry's kcal/100g matches the physical food on the plate.
         4. Portion estimation evidence hierarchy & setting fidelity (follow strictly — NEVER mismatch Home-cooked vs Restaurant):
            - **Home-cooked (`home_cooked`)**: ALWAYS match home-cooked recipes (prefer bundled Indian INDB dishes via `search_local_nutrition_db`, e.g., `Spinach paneer (Palak paneer)`, or home-cooked queries if using web lookup). NEVER choose or label a component as `"(restaurant style)"`, `"dhaba style"`, `"takeaway"`, or cream-heavy restaurant curry when the setting is `home_cooked`. Default `oilRichness` to `"normal"` or `"light"` — NEVER use `"rich"` for `home_cooked` unless the user explicitly mentions heavy cream, extra butter/ghee, or deep-frying.

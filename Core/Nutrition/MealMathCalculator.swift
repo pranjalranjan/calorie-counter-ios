@@ -156,6 +156,81 @@ public struct MealDraftItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Lightweight audit summary of Gemini API calls and token usage incurred while analyzing a meal draft.
+public struct MealAPIUsageSummary: Equatable, Sendable {
+    public var generateCallCount: Int
+    public var webSearchCallCount: Int
+    public var embeddingCallCount: Int
+    public var promptTokens: Int
+    public var outputTokens: Int
+    public var thoughtTokens: Int
+
+    public init(
+        generateCallCount: Int = 0,
+        webSearchCallCount: Int = 0,
+        embeddingCallCount: Int = 0,
+        promptTokens: Int = 0,
+        outputTokens: Int = 0,
+        thoughtTokens: Int = 0
+    ) {
+        self.generateCallCount = generateCallCount
+        self.webSearchCallCount = webSearchCallCount
+        self.embeddingCallCount = embeddingCallCount
+        self.promptTokens = promptTokens
+        self.outputTokens = outputTokens
+        self.thoughtTokens = thoughtTokens
+    }
+
+    public static let zero = MealAPIUsageSummary()
+
+    public var totalAPICalls: Int {
+        generateCallCount + webSearchCallCount + embeddingCallCount
+    }
+
+    public var totalTokens: Int {
+        promptTokens + outputTokens
+    }
+
+    public mutating func recordGenerateResponse(_ usage: GeminiUsageMetadata?, isWebSearch: Bool = false) {
+        if isWebSearch {
+            webSearchCallCount += 1
+        } else {
+            generateCallCount += 1
+        }
+        if let usage {
+            promptTokens += usage.promptTokenCount ?? 0
+            outputTokens += usage.billedOutputTokens
+            thoughtTokens += usage.thoughtsTokenCount ?? 0
+        }
+    }
+
+    public mutating func recordEmbeddingCall() {
+        embeddingCallCount += 1
+    }
+
+    public var compactBadgeLabel: String {
+        guard totalAPICalls > 0 else {
+            return "0 API calls • On-device"
+        }
+        let callWord = totalAPICalls == 1 ? "API call" : "API calls"
+        var parts = ["\(totalAPICalls) \(callWord)"]
+        if webSearchCallCount > 0 {
+            parts.append("\(webSearchCallCount) web")
+        }
+        if totalTokens > 0 {
+            parts.append("\(Self.formatCompact(promptTokens)) in / \(Self.formatCompact(outputTokens)) out")
+        }
+        return parts.joined(separator: " • ")
+    }
+
+    private static func formatCompact(_ count: Int) -> String {
+        if count >= 1000 {
+            return String(format: "%.1fk", Double(count) / 1000.0)
+        }
+        return "\(count)"
+    }
+}
+
 /// Complete analyzed meal proposal ready for interactive user review and editing.
 public struct MealDraft: Equatable, Sendable {
     public var summary: String
@@ -168,6 +243,7 @@ public struct MealDraft: Equatable, Sendable {
     public var embedding: [Float]?
     public var aiInitialProposalJSON: String
     public var toolTrace: [String]
+    public var apiUsage: MealAPIUsageSummary
 
     public init(
         summary: String,
@@ -179,7 +255,8 @@ public struct MealDraft: Equatable, Sendable {
         similarPastMeals: [SimilarMealMatch] = [],
         embedding: [Float]? = nil,
         aiInitialProposalJSON: String = "",
-        toolTrace: [String] = []
+        toolTrace: [String] = [],
+        apiUsage: MealAPIUsageSummary = .zero
     ) {
         self.summary = summary
         self.mealContext = mealContext
@@ -191,6 +268,7 @@ public struct MealDraft: Equatable, Sendable {
         self.embedding = embedding
         self.aiInitialProposalJSON = aiInitialProposalJSON
         self.toolTrace = toolTrace
+        self.apiUsage = apiUsage
     }
 
     public var totalMacros: MacroNutrients {
